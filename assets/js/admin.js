@@ -252,7 +252,6 @@
   async function showApp() {
     $("#loginView").style.display = "none";
     $("#admApp").classList.add("show");
-    bindActHover();
     var email = (A.user && A.user.email) || "demo@local";
     $("#admUserEmail").textContent = email;
     $("#admAvatar").textContent = initials(email);
@@ -358,31 +357,11 @@
   function tableWrap(inner) { return '<div class="table-wrap">' + inner + "</div>"; }
   function icon(n) { return (window.ICONS && window.ICONS[n]) || ""; }
 
-  /* The label opens on hover and also on keyboard focus; the class makes that
-     behaviour explicit instead of relying only on :hover. */
-  function bindActHover() {
-    if (bindActHover.done) return;
-    bindActHover.done = true;
-    var open = function (ev) {
-      var b = ev.target.closest && ev.target.closest(".act-l");
-      if (b) b.classList.add("open");
-    };
-    var close = function (ev) {
-      var b = ev.target.closest && ev.target.closest(".act-l");
-      if (b && !(ev.relatedTarget && b.contains(ev.relatedTarget))) b.classList.remove("open");
-    };
-    document.addEventListener("pointerover", open);
-    document.addEventListener("pointerout", close);
-    document.addEventListener("focusin", open);
-    document.addEventListener("focusout", close);
-  }
-
-  /* Compact action: its first letter is always visible and the full label
-     opens when the pointer is over it, so nothing looks empty or unnamed. */
-  function actBtn(attr, id, letter, label, tone) {
+  /* Row action: the full word is always visible, so the reader never has to
+     decode a letter or hover to know what the button does. */
+  function actBtn(attr, id, label, tone) {
     return '<button type="button" class="act-l' + (tone ? " " + tone : "") + '" data-' + attr + '="' + esc(id) + '"' +
-      ' aria-label="' + esc(label) + '" title="' + esc(label) + '">' +
-      '<span class="k">' + esc(letter) + '</span><span class="t">' + esc(label) + "</span></button>";
+      ' title="' + esc(label) + '">' + esc(label) + "</button>";
   }
   function statusPill(s) {
     var map = { new: "Nueva", confirmed: "Confirmada", done: "Atendida", cancelled: "Cancelada", read: "Leído", replied: "Respondido", pending: "Pendiente" };
@@ -558,11 +537,11 @@
         (compact ? "" : '<td class="appt-asked">' + esc(fmtShort(a.createdAt)) + "</td>") +
         "<td>" + statusPill(a.status) + "</td>" +
         '<td><div class="actions">' +
-        (pending ? actBtn("appt-approve", a.id, "A", "Aprobar", "ok") : "") +
-        actBtn("appt-resched", a.id, "C", "Cambiar fecha") +
-        actBtn("appt-msg", a.id, "M", "Enviar mensaje") +
-        actBtn("appt-view", a.id, "V", "Ver detalle") +
-        actBtn("appt-del", a.id, "×", "Eliminar", "danger") +
+        (pending ? actBtn("appt-approve", a.id, "Aprobar", "ok") : "") +
+        actBtn("appt-resched", a.id, "Cambiar fecha") +
+        actBtn("appt-msg", a.id, "Enviar mensaje") +
+        actBtn("appt-view", a.id, "Ver detalle") +
+        actBtn("appt-del", a.id, "Eliminar", "danger") +
         "</div></td></tr>";
     }).join("");
     return '<table class="adm-table">' + head + "<tbody>" + (body || "") + "</tbody></table>";
@@ -1028,9 +1007,9 @@
         "<td>" + esc(p.insurance || "—") + "</td>" +
         "<td>" + (fups.length ? fups.length + " (" + pend + " pend.)" : "—") + "</td>" +
         '<td><div class="actions">' +
-        actBtn("pat-follow", p.id, "S", "Añadir seguimiento") +
-        actBtn("pat-edit", p.id, "E", "Editar paciente") +
-        actBtn("pat-del", p.id, "×", "Eliminar paciente", "danger") +
+        actBtn("pat-follow", p.id, "Añadir seguimiento") +
+        actBtn("pat-edit", p.id, "Editar paciente") +
+        actBtn("pat-del", p.id, "Eliminar paciente", "danger") +
         "</div></td></tr>";
     }).join("");
     $("#patWrap").innerHTML = tableWrap("<table class=\"adm-table\"><thead><tr><th>Paciente</th><th>Nacimiento</th><th>Seguro</th><th>Seguimientos</th><th>Acciones</th></tr></thead><tbody>" + body + "</tbody></table>");
@@ -1129,9 +1108,9 @@
         "<td>" + esc(x.dueDate ? fmtDay(x.dueDate) : "—") + "</td>" +
         "<td>" + statusPill(x.status) + "</td>" +
         '<td><div class="actions">' +
-        actBtn("fol-toggle", x.id, "M", "Marcar como hecho") +
-        actBtn("fol-edit", x.id, "E", "Editar seguimiento") +
-        actBtn("fol-del", x.id, "×", "Eliminar seguimiento", "danger") +
+        actBtn("fol-toggle", x.id, "Marcar como hecho") +
+        actBtn("fol-edit", x.id, "Editar seguimiento") +
+        actBtn("fol-del", x.id, "Eliminar seguimiento", "danger") +
         "</div></td></tr>";
     }).join("");
     $("#folWrap").innerHTML = tableWrap("<table class=\"adm-table\"><thead><tr><th>Paciente</th><th>Canal</th><th>Nota</th><th>Para</th><th>Estado</th><th>Acciones</th></tr></thead><tbody>" + body + "</tbody></table>");
@@ -1199,9 +1178,9 @@
         "<td>" + esc(m.subject || m.direction || "—") + "</td>" +
         "<td>" + statusPill((m.type === "records" ? "new" : m.status)) + "</td>" +
         '<td><div class="actions">' +
-        actBtn("msg-view", m.id, "V", "Ver mensaje") +
-        actBtn("msg-read", m.id, "L", "Marcar como leído") +
-        actBtn("msg-del", m.id, "×", "Eliminar mensaje", "danger") +
+        actBtn("msg-view", m.id, "Ver mensaje") +
+        actBtn("msg-read", m.id, "Marcar como leído") +
+        actBtn("msg-del", m.id, "Eliminar mensaje", "danger") +
         "</div></td></tr>";
     }).join("");
     $("#msgWrap").innerHTML = tableWrap("<table class=\"adm-table\"><thead><tr><th>Recibido</th><th>Remitente</th><th>Tipo</th><th>Asunto</th><th>Estado</th><th>Acciones</th></tr></thead><tbody>" + body + "</tbody></table>");

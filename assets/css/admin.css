@@ -100,22 +100,18 @@ table.adm-table{width:100%;border-collapse:collapse;font-size:.88rem;min-width:6
 .adm-table td.appt-when strong{font-family:var(--font-display);font-size:.95rem;color:var(--ink)}
 .adm-table td.appt-when .appt-time{font-family:var(--font-display);font-weight:700;font-size:.86rem;
   color:var(--primary-dark);margin-top:.15rem;letter-spacing:.01em}
-/* Actions keep their first letter and open the full name on hover, so the
-   column stays narrow without leaving the reader guessing. */
+/* Row actions always spell out what they do; no letter codes to decode. */
 .adm-table .actions{flex-wrap:wrap;gap:.3rem}
-.adm-table .actions button.act-l{display:inline-flex;align-items:center;place-items:unset;width:auto;height:30px;padding:0;max-width:30px;overflow:hidden;
-  border:1px solid var(--line);border-radius:15px;background:#fff;color:var(--ink-2);
-  transition:max-width .22s ease,padding .22s ease,background .16s ease,border-color .16s ease;cursor:pointer}
-.adm-table .actions button.act-l .k{flex:none;width:28px;text-align:center;font:800 .8rem var(--font-display);line-height:1}
-.adm-table .actions button.act-l .t{max-width:0;opacity:0;white-space:nowrap;overflow:hidden;
-  font:700 .76rem var(--font-display);transition:max-width .22s ease,opacity .14s ease,margin .22s ease}
-.adm-table .actions button.act-l:hover,.adm-table .actions button.act-l:focus-visible,.adm-table .actions button.act-l.open{max-width:20rem;padding-right:.65rem;
-  background:var(--surface-2);border-color:var(--primary-soft);outline:none}
-.adm-table .actions button.act-l:hover .t,.adm-table .actions button.act-l:focus-visible .t,.adm-table .actions button.act-l.open .t{max-width:14rem;opacity:1;margin-left:.1rem}
-.adm-table .actions button.act-l.ok .k{color:#14724D}
-.adm-table .actions button.act-l.ok:hover{background:#E9F8F1;border-color:#BFE6D5}
-.adm-table .actions button.act-l.danger .k{color:#A32A2A;font-size:.95rem}
-.adm-table .actions button.act-l.danger:hover{background:#FDECEC;border-color:#F2C9C9}
+.adm-table .actions button.act-l{display:inline-flex;align-items:center;width:auto;height:28px;padding:0 .62rem;
+  border:1px solid var(--line);border-radius:14px;background:#fff;color:var(--ink-2);
+  font:700 .76rem var(--font-display);white-space:nowrap;
+  transition:background .16s ease,border-color .16s ease,color .16s ease;cursor:pointer}
+.adm-table .actions button.act-l:hover,.adm-table .actions button.act-l:focus-visible{
+  background:var(--surface-2);border-color:var(--primary-soft);color:var(--ink);outline:none}
+.adm-table .actions button.act-l.ok{color:#14724D;border-color:#BFE6D5}
+.adm-table .actions button.act-l.ok:hover{background:#E9F8F1;border-color:#A9DCC6}
+.adm-table .actions button.act-l.danger{color:#A32A2A;border-color:#F2C9C9}
+.adm-table .actions button.act-l.danger:hover{background:#FDECEC;border-color:#E9B4B4}
 /* In-page notices: replaces browser alert/confirm popups */
 .adm-toasts{position:fixed;right:1.1rem;bottom:1.1rem;z-index:9998;display:flex;flex-direction:column;
   gap:.55rem;max-width:min(400px,92vw);pointer-events:none}
