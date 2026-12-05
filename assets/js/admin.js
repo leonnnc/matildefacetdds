@@ -142,7 +142,12 @@
     } else init();
 
     function init() {
-      document.addEventListener("fb-ready", function () {
+      /* fb.js is a module: it may have finished booting before this listener is
+         registered, so start the session right away when it is already ready. */
+      var started = false;
+      function startSession() {
+        if (started) return;
+        started = true;
         A.demo = !(window.FB && window.FB.enabled);
         if ($("#demoBanner")) $("#demoBanner").style.display = A.demo ? "flex" : "none";
 
@@ -155,7 +160,9 @@
         } else {
           showLogin();
         }
-      });
+      }
+      if (window.FB && window.FB.ready) startSession();
+      else document.addEventListener("fb-ready", startSession);
 
       loginForm.addEventListener("submit", async function (ev) {
         ev.preventDefault();
@@ -445,25 +452,230 @@
       '<ul style="margin:.5rem 0 0 1.1rem">' + items + "</ul></div>";
   }
 
+  function apptName(a) {
+    return ((a.firstName || "") + " " + (a.lastName || "")).trim() || a.name || a.email || "—";
+  }
+
   function apptTable(rows, compact) {
     var head = "<thead><tr><th>Fecha de solicitud</th><th>Paciente</th><th>Motivo</th>" +
       (compact ? "" : "<th>Preferencia</th>") +
       "<th>Estado</th><th>Acciones</th></tr></thead>";
     var body = rows.map(function (a) {
+      var pending = (a.status || "new") === "new";
       return "<tr>" +
         "<td>" + esc(fmt(a.createdAt)) + "</td>" +
-        "<td><strong>" + esc(((a.firstName || "") + " " + (a.lastName || "")).trim() || a.name || "—") + "</strong><br>" +
+        "<td><strong>" + esc(apptName(a)) + "</strong><br>" +
         '<span style="color:var(--muted);font-size:.82rem">' + esc(a.email || "") + "<br>" + esc(a.phone || "") + "</span></td>" +
         "<td>" + esc(a.reasonLabel || a.reason || "—") + "</td>" +
-        (compact ? "" : "<td>" + esc(fmtDay(a.preferredDate)) + "<br><span style=\"color:var(--muted);font-size:.82rem\">" + esc(a.preferredTime || "") + "</span></td>") +
+        (compact ? "" : "<td>" + esc(fmtDay(a.preferredDate)) +
+          (a.proposalAt ? ' <span class="pill new">Propuesta</span>' : "") +
+          "<br><span style=\"color:var(--muted);font-size:.82rem\">" + esc(a.preferredTime || "") + "</span></td>") +
         "<td>" + statusPill(a.status) + "</td>" +
         '<td><div class="actions">' +
-        '<button type="button" data-appt-view="' + esc(a.id) + '" title="Ver">' + icon("search") + "</button>" +
-        '<button type="button" data-appt-status="' + esc(a.id) + '" title="Cambiar estado">' + icon("edit") + "</button>" +
-        '<button type="button" class="danger" data-appt-del="' + esc(a.id) + '" title="Eliminar">' + icon("trash") + "</button>" +
+        (pending ? '<button type="button" class="act approve" data-appt-approve="' + esc(a.id) + '" title="Aprobar esta cita tal como la pidió el paciente">' + icon("checkCircle") + "<span>Aprobar</span></button>" : "") +
+        '<button type="button" class="act" data-appt-resched="' + esc(a.id) + '" title="Proponer otra fecha u hora">' + icon("calendar") + "<span>Cambiar fecha</span></button>" +
+        '<button type="button" data-appt-view="' + esc(a.id) + '" title="Ver el detalle completo">' + icon("search") + "</button>" +
+        '<button type="button" class="danger" data-appt-del="' + esc(a.id) + '" title="Eliminar la solicitud">' + icon("trash") + "</button>" +
         "</div></td></tr>";
     }).join("");
     return '<table class="adm-table">' + head + "<tbody>" + (body || "") + "</tbody></table>";
+  }
+
+  /* ------------------------------------------------- approval & rescheduling */
+
+  /* Availability markers that do not block a slot. */
+  function isFreeMarker(s) {
+    var st = String((s && s.status) || "").toLowerCase();
+    if (["cancelled", "canceled", "rejected", "released", "free", "open"].indexOf(st) > -1) return true;
+    if (st === "reserved" && Number(s.expiresAt || 0) < Date.now()) return true;
+    return false;
+  }
+
+  /* Another active request asking for the same date and time. */
+  function slotClash(a) {
+    return A.appointments.filter(function (x) {
+      return x.id !== a.id && x.preferredDate === a.preferredDate &&
+        x.preferredTime === a.preferredTime && !isClosed(x.status);
+    })[0] || null;
+  }
+
+  /* Accept the request exactly as the patient asked for it. */
+  async function apptApprove(id) {
+    var a = A.appointments.filter(function (x) { return x.id === id; })[0];
+    if (!a) return;
+    if (!a.preferredDate || !a.preferredTime) {
+      window.alert("Esta solicitud no tiene fecha u hora.\nUsa «Cambiar fecha» para asignarlas antes de aprobarla.");
+      return;
+    }
+    var clash = slotClash(a);
+    if (clash) {
+      window.alert("Ese mismo horario también lo pidió " + apptName(clash) + ".\nAprueba solo una solicitud y propón otra fecha a la otra persona.");
+      return;
+    }
+    await store.update("appointments", id, { status: "confirmed", confirmedAt: new Date().toISOString() });
+    await syncSlotLock(a, "confirmed");
+    await refreshAll();
+  }
+
+  /* Frees the previous slot and blocks the new one. */
+  async function moveSlotLock(a, newDate, newTime) {
+    if (!(window.FB && window.FB.enabled)) return;
+    var oldDate = a.preferredDate, oldTime = a.preferredTime;
+    if (oldDate && oldTime && (oldDate !== newDate || oldTime !== newTime)) {
+      var stillUsed = A.appointments.some(function (x) {
+        return x.id !== a.id && x.preferredDate === oldDate && x.preferredTime === oldTime && !isClosed(x.status);
+      });
+      if (!stillUsed) {
+        try { await window.FB.removeAvailability(slotDocId(oldDate, oldTime)); }
+        catch (e) { console.warn("[matildefacetdds.com] Old slot could not be released", e); }
+      }
+    }
+    try {
+      await window.FB.setAvailability(slotDocId(newDate, newTime), {
+        date: newDate, time: newTime, status: "occupied", expiresAt: Date.now() + LOCK_MS
+      });
+    } catch (e) {
+      console.warn("[matildefacetdds.com] New slot could not be blocked", e);
+    }
+  }
+
+  function proposalMailto(a, date, time) {
+    var body = "Hola " + (a.firstName || "") + ",\n\n" +
+      "Gracias por solicitar tu cita con nosotros.\n" +
+      (a.preferredDate ? "Pediste el " + fmtDay(a.preferredDate) + " a las " + a.preferredTime + ".\n" : "") +
+      "Podemos atenderte el " + fmtDay(date) + " a las " + time + ".\n\n" +
+      "¿Te funciona ese horario? Responde a este correo o llámanos y lo confirmamos.\n\n" +
+      "Matilde E. Facet DDS\nmatildefacetdds.com";
+    return "mailto:" + (a.email || "") +
+      "?subject=" + encodeURIComponent("Nueva fecha para tu cita") +
+      "&body=" + encodeURIComponent(body);
+  }
+
+  /* Approve with a different date, or save it as a proposal for the patient. */
+  function apptReschedule(id) {
+    var a = A.appointments.filter(function (x) { return x.id === id; })[0];
+    if (!a) return;
+
+    var cfg = (A.config && A.config.appointment) ||
+      (window.DEFAULT_CONTENT && window.DEFAULT_CONTENT.appointment) || {};
+    var times = cfg.times || [];
+    var today = new Date();
+    var minIso = new Date(today.getTime() - today.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+    var picked = { date: a.preferredDate || minIso, time: "" };
+
+    function serviceHint(date) {
+      if (!date) return "";
+      var d = new Date(date + "T12:00:00");
+      var days = cfg.serviceDays || [1, 2, 3, 4];
+      var firstFriday = cfg.firstFridayOnly && d.getDay() === 5 && d.getDate() <= 7;
+      return (days.indexOf(d.getDay()) > -1 || firstFriday)
+        ? "" : "Día fuera de la jornada habitual del consultorio.";
+    }
+
+    openModal(
+      "<h3>Cambiar fecha de la cita</h3>" +
+      '<div class="dl">' +
+      dlRow("Paciente", apptName(a)) +
+      dlRow("Solicitó", (a.preferredDate ? fmtDay(a.preferredDate) : "—") + " · " + (a.preferredTime || "—")) +
+      dlRow("Motivo", a.reasonLabel || a.reason || "—") +
+      "</div>" +
+      '<div class="ed-field"><label for="rDate">Nueva fecha</label>' +
+      '<input type="date" id="rDate" min="' + minIso + '" value="' + esc(picked.date) + '">' +
+      '<div class="hint" id="rDateHint"></div></div>' +
+      '<div class="ed-field"><label>Nueva hora</label><div class="rslots" id="rSlots"></div>' +
+      '<div class="hint">Los horarios ocupados aparecen desactivados.</div></div>' +
+      '<div class="ed-field"><label for="rNote">Nota interna (opcional)</label>' +
+      '<textarea id="rNote" placeholder="Por qué se cambia la fecha"></textarea></div>' +
+      '<div class="adm-foot">' +
+      '<button class="btn btn-primary btn-sm" id="rApprove">Guardar y aprobar</button>' +
+      '<button class="btn btn-outline btn-sm" id="rPropose">Solo proponer al paciente</button>' +
+      '<button class="btn btn-outline btn-sm" data-close>Cancelar</button>' +
+      "</div>"
+    );
+    bindCloseButtons();
+
+    async function paintSlots() {
+      var date = $("#rDate").value || "";
+      picked.date = date;
+      var box = $("#rSlots");
+      if (!box) return;
+      if (!date) { box.innerHTML = '<span class="hint">Elige una fecha.</span>'; return; }
+
+      var busy = {};
+      if (window.FB && window.FB.enabled) {
+        try {
+          (await window.FB.listAvailability(date)).forEach(function (s) {
+            if (!isFreeMarker(s)) busy[s.time] = true;
+          });
+        } catch (e) {
+          console.warn("[matildefacetdds.com] Availability could not be loaded", e);
+        }
+      }
+      /* The slot this request already owns stays available to this request. */
+      if (date === a.preferredDate && a.preferredTime) delete busy[a.preferredTime];
+      if (picked.time && busy[picked.time]) picked.time = "";
+
+      box.innerHTML = times.map(function (tm) {
+        return '<button type="button" class="rslot' + (picked.time === tm ? " on" : "") + '"' +
+          ' data-rslot="' + esc(tm) + '"' + (busy[tm] ? " disabled" : "") + ">" + esc(tm) + "</button>";
+      }).join("");
+
+      var hint = $("#rDateHint");
+      if (hint) hint.textContent = serviceHint(date);
+    }
+
+    $("#rSlots").addEventListener("click", function (ev) {
+      var b = ev.target.closest("[data-rslot]");
+      if (!b || b.disabled) return;
+      picked.time = b.getAttribute("data-rslot");
+      $$("#rSlots .rslot").forEach(function (x) { x.classList.toggle("on", x === b); });
+    });
+    $("#rDate").addEventListener("change", paintSlots);
+    paintSlots();
+
+    async function apply(mode) {
+      var date = $("#rDate").value, time = picked.time;
+      if (!date || !time) { window.alert("Elige la nueva fecha y la hora."); return; }
+      if (date === a.preferredDate && time === a.preferredTime) {
+        window.alert("Es la misma fecha y hora que ya tiene la solicitud.");
+        return;
+      }
+      if (window.FB && window.FB.enabled) {
+        try {
+          var list = await window.FB.listAvailability(date);
+          var clash = list.some(function (s) { return s.time === time && !isFreeMarker(s); });
+          if (clash) { window.alert("Ese horario acaba de ocuparse. Elige otro."); await paintSlots(); return; }
+        } catch (e) { /* verified again below by the slot marker itself */ }
+      }
+
+      var note = ($("#rNote").value || "").trim();
+      var stamp = new Date().toISOString();
+      var data = {
+        preferredDate: date,
+        preferredTime: time,
+        slotId: slotDocId(date, time),
+        previousDate: a.preferredDate || "",
+        previousTime: a.preferredTime || "",
+        rescheduledAt: stamp
+      };
+      if (mode === "approve") data.status = "confirmed";
+      else data.proposalAt = stamp;
+      if (note) data.notesInternal = (a.notesInternal ? a.notesInternal + "\n" : "") + "[" + date + " " + time + "] " + note;
+
+      await store.update("appointments", id, data);
+      await moveSlotLock(a, date, time);
+      closeModal();
+      await refreshAll();
+
+      if (mode === "propose" && a.email) {
+        if (window.confirm("Propuesta guardada.\n¿Abrir el correo con la nueva fecha para enviársela al paciente?")) {
+          window.location.href = proposalMailto(a, date, time);
+        }
+      }
+    }
+
+    $("#rApprove").addEventListener("click", function () { apply("approve"); });
+    $("#rPropose").addEventListener("click", function () { apply("propose"); });
   }
 
   function renderAppointments() {
@@ -505,10 +717,17 @@
           ({ new: "Nueva", confirmed: "Confirmada", done: "Atendida", cancelled: "Cancelada" })[s] + "</option>";
       }).join("") + "</select></div>" +
       '<div class="field"><label>Nota interna</label><textarea id="mApptNote">' + esc(a.notesInternal || "") + "</textarea></div>" +
-      '<div class="adm-foot"><button class="btn btn-primary btn-sm" id="mApptSave">Guardar</button>' +
+      '<div class="adm-foot">' +
+      '<button class="btn btn-primary btn-sm" id="mApptSave">Guardar</button>' +
+      '<button class="btn btn-outline btn-sm" id="mApptResched">Cambiar fecha</button>' +
       '<a class="btn btn-outline btn-sm" href="mailto:' + esc(a.email || "") + '">Responder por correo</a>' +
       '<a class="btn btn-outline btn-sm" href="tel:' + esc(String(a.phone || "").replace(/[^\d+]/g, "")) + '">Llamar</a></div>'
     );
+
+    $("#mApptResched").addEventListener("click", function () {
+      closeModal();
+      apptReschedule(id);
+    });
 
     $("#mApptSave").addEventListener("click", async function () {
       var nextStatus = $("#mApptStatus").value;
@@ -524,24 +743,33 @@
     });
   }
 
+  /* One handler for every appointments table (Citas panel and the dashboard
+     card), so the actions work wherever the row is rendered. */
+  async function onApptAction(ev) {
+    var v = ev.target.closest("[data-appt-view]"), d = ev.target.closest("[data-appt-del]"), s = ev.target.closest("[data-appt-status]");
+    var ap = ev.target.closest("[data-appt-approve]"), rs = ev.target.closest("[data-appt-resched]");
+    if (ap) return apptApprove(ap.getAttribute("data-appt-approve"));
+    if (rs) return apptReschedule(rs.getAttribute("data-appt-resched"));
+    if (v) return apptModal(v.getAttribute("data-appt-view"));
+    if (s) return apptModal(s.getAttribute("data-appt-status"));
+    if (d) {
+      if (!window.confirm("¿Eliminar esta solicitud de cita?")) return;
+      var delId = d.getAttribute("data-appt-del");
+      var appt = A.appointments.filter(function (x) { return x.id === delId; })[0];
+      await store.remove("appointments", delId);
+      /* Deleting a request frees its slot, unless another request uses it. */
+      if (appt) await syncSlotLock(appt, "cancelled");
+      await refreshAll();
+    }
+  }
+
   function bindCollections() {
     /* appointments */
     ["#apptSearch"].forEach(function (s) { $(s).addEventListener("input", renderAppointments); });
     $("#apptFilter").addEventListener("change", renderAppointments);
-    $("#apptWrap").addEventListener("click", async function (ev) {
-      var v = ev.target.closest("[data-appt-view]"), d = ev.target.closest("[data-appt-del]"), s = ev.target.closest("[data-appt-status]");
-      if (v) return apptModal(v.getAttribute("data-appt-view"));
-      if (s) return apptModal(s.getAttribute("data-appt-status"));
-      if (d) {
-        if (!window.confirm("¿Eliminar esta solicitud de cita?")) return;
-        var delId = d.getAttribute("data-appt-del");
-        var appt = A.appointments.filter(function (x) { return x.id === delId; })[0];
-        await store.remove("appointments", delId);
-        /* Deleting a request frees its slot, unless another request uses it. */
-        if (appt) await syncSlotLock(appt, "cancelled");
-        await refreshAll();
-      }
-    });
+    $("#apptWrap").addEventListener("click", onApptAction);
+    /* "Citas recientes" on the dashboard renders the same rows and actions. */
+    if ($("#admRecent")) $("#admRecent").addEventListener("click", onApptAction);
     $("#apptExport").addEventListener("click", function () {
       exportCsv("citas.csv", A.appointments, ["createdAt", "firstName", "lastName", "email", "phone", "reasonLabel", "preferredDate", "preferredTime", "newPatient", "insurance", "preferredContact", "notes", "status"]);
     });
