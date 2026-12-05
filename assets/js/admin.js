@@ -504,17 +504,18 @@
     var a = A.appointments.filter(function (x) { return x.id === id; })[0];
     if (!a) return;
     if (!a.preferredDate || !a.preferredTime) {
-      window.alert("Esta solicitud no tiene fecha u hora.\nUsa «Cambiar fecha» para asignarlas antes de aprobarla.");
+      notify("Esta solicitud no tiene fecha ni hora. Usa «Cambiar fecha» antes de aprobarla.", "warn");
       return;
     }
     var clash = slotClash(a);
     if (clash) {
-      window.alert("Ese mismo horario también lo pidió " + apptName(clash) + ".\nAprueba solo una solicitud y propón otra fecha a la otra persona.");
+      notify("Ese horario también lo pidió " + apptName(clash) + ". Aprueba una y propón otra fecha a la otra persona.", "err");
       return;
     }
     await store.update("appointments", id, { status: "confirmed", confirmedAt: new Date().toISOString() });
     await syncSlotLock(a, "confirmed");
     await refreshAll();
+    notify("Cita aprobada: " + apptName(a) + " · " + fmtDay(a.preferredDate) + " " + a.preferredTime, "ok");
   }
 
   /* Frees the previous slot and blocks the new one. */
@@ -635,16 +636,16 @@
 
     async function apply(mode) {
       var date = $("#rDate").value, time = picked.time;
-      if (!date || !time) { window.alert("Elige la nueva fecha y la hora."); return; }
+      if (!date || !time) { notify("Elige la nueva fecha y la hora.", "warn"); return; }
       if (date === a.preferredDate && time === a.preferredTime) {
-        window.alert("Es la misma fecha y hora que ya tiene la solicitud.");
+        notify("Es la misma fecha y hora que ya tiene la solicitud.", "warn");
         return;
       }
       if (window.FB && window.FB.enabled) {
         try {
           var list = await window.FB.listAvailability(date);
           var clash = list.some(function (s) { return s.time === time && !isFreeMarker(s); });
-          if (clash) { window.alert("Ese horario acaba de ocuparse. Elige otro."); await paintSlots(); return; }
+          if (clash) { notify("Ese horario acaba de ocuparse. Elige otro.", "err"); await paintSlots(); return; }
         } catch (e) { /* verified again below by the slot marker itself */ }
       }
 
@@ -667,10 +668,12 @@
       closeModal();
       await refreshAll();
 
-      if (mode === "propose" && a.email) {
-        if (window.confirm("Propuesta guardada.\n¿Abrir el correo con la nueva fecha para enviársela al paciente?")) {
-          window.location.href = proposalMailto(a, date, time);
-        }
+      if (mode === "propose") {
+        notify("Propuesta guardada: " + fmtDay(date) + " " + time + ".", "ok",
+          a.email ? "Enviar correo" : "",
+          a.email ? function () { window.location.href = proposalMailto(a, date, time); } : null);
+      } else {
+        notify("Cita aprobada: " + apptName(a) + " · " + fmtDay(date) + " " + time, "ok");
       }
     }
 
@@ -753,13 +756,17 @@
     if (v) return apptModal(v.getAttribute("data-appt-view"));
     if (s) return apptModal(s.getAttribute("data-appt-status"));
     if (d) {
-      if (!window.confirm("¿Eliminar esta solicitud de cita?")) return;
       var delId = d.getAttribute("data-appt-del");
       var appt = A.appointments.filter(function (x) { return x.id === delId; })[0];
-      await store.remove("appointments", delId);
-      /* Deleting a request frees its slot, unless another request uses it. */
-      if (appt) await syncSlotLock(appt, "cancelled");
-      await refreshAll();
+      confirmAction("Eliminar solicitud",
+        "Se eliminará la cita de " + apptName(appt || {}) + " y su horario quedará libre.",
+        async function () {
+          await store.remove("appointments", delId);
+          /* Deleting a request frees its slot, unless another request uses it. */
+          if (appt) await syncSlotLock(appt, "cancelled");
+          await refreshAll();
+          notify("Solicitud eliminada.", "ok");
+        }, "Eliminar");
     }
   }
 
@@ -785,13 +792,17 @@
       if (e) return patientModal(e.getAttribute("data-pat-edit"));
       if (f) return followModal(null, f.getAttribute("data-pat-follow"));
       if (d) {
-        if (!window.confirm("¿Eliminar este paciente y sus seguimientos?")) return;
-        (async function () {
-          await store.remove("patients", d.getAttribute("data-pat-del"));
-          var rel = A.followups.filter(function (x) { return x.patientId === d.getAttribute("data-pat-del"); });
-          for (var i = 0; i < rel.length; i++) await store.remove("followups", rel[i].id);
-          await refreshAll();
-        })();
+        var pid = d.getAttribute("data-pat-del");
+        var pat = A.patients.filter(function (x) { return x.id === pid; })[0];
+        confirmAction("Eliminar paciente",
+          "Se eliminará " + ((pat && (pat.name || pat.email)) || "este paciente") + " y todos sus seguimientos.",
+          async function () {
+            await store.remove("patients", pid);
+            var rel = A.followups.filter(function (x) { return x.patientId === pid; });
+            for (var i = 0; i < rel.length; i++) await store.remove("followups", rel[i].id);
+            await refreshAll();
+            notify("Paciente eliminado.", "ok");
+          }, "Eliminar");
       }
     });
 
@@ -809,9 +820,12 @@
       }
       if (e) return followModal(e.getAttribute("data-fol-edit"), null);
       if (d) {
-        if (!window.confirm("¿Eliminar este seguimiento?")) return;
-        await store.remove("followups", d.getAttribute("data-fol-del"));
-        await refreshAll();
+        var fid = d.getAttribute("data-fol-del");
+        confirmAction("Eliminar seguimiento", "Se eliminará este seguimiento del paciente.", async function () {
+          await store.remove("followups", fid);
+          await refreshAll();
+          notify("Seguimiento eliminado.", "ok");
+        }, "Eliminar");
       }
     });
 
@@ -823,9 +837,12 @@
       if (v) return msgModal(v.getAttribute("data-msg-view"));
       if (r) { await store.update("messages", r.getAttribute("data-msg-read"), { status: "read" }); return refreshAll(); }
       if (d) {
-        if (!window.confirm("¿Eliminar este mensaje?")) return;
-        await store.remove("messages", d.getAttribute("data-msg-del"));
-        await refreshAll();
+        var mid = d.getAttribute("data-msg-del");
+        confirmAction("Eliminar mensaje", "Se eliminará este mensaje de forma permanente.", async function () {
+          await store.remove("messages", mid);
+          await refreshAll();
+          notify("Mensaje eliminado.", "ok");
+        }, "Eliminar");
       }
     });
   }
@@ -877,7 +894,7 @@
         dob: $("#pDob").value, address: $("#pAddress").value.trim(), insurance: $("#pInsurance").value.trim(),
         notes: $("#pNotes").value.trim()
       };
-      if (!data.name) { window.alert("El nombre es obligatorio."); return; }
+      if (!data.name) { notify("El nombre es obligatorio.", "warn"); return; }
       if (id) await store.update("patients", id, data);
       else await store.add("patients", data);
       closeModal();
@@ -952,7 +969,7 @@
         status: $("#fStatus").value,
         note: $("#fNote").value.trim()
       };
-      if (!data.patientId) { window.alert("Primero crea al menos un paciente."); return; }
+      if (!data.patientId) { notify("Primero crea al menos un paciente.", "warn"); return; }
       if (id) await store.update("followups", id, data);
       else await store.add("followups", data);
       closeModal();
@@ -1014,9 +1031,69 @@
     $$("[data-close]").forEach(function (b) { b.addEventListener("click", closeModal); });
   }
 
+  /* ===================================================== in-page messages
+     The panel never uses browser alert()/confirm() popups: notices appear
+     inside the page and destructive actions ask in the panel's own dialog. */
+  function toastHost() {
+    var host = document.querySelector(".adm-toasts");
+    if (!host) {
+      host = document.createElement("div");
+      host.className = "adm-toasts";
+      document.body.appendChild(host);
+    }
+    return host;
+  }
+
+  function notify(message, type, actionLabel, actionFn) {
+    var host = toastHost();
+    var el = document.createElement("div");
+    el.className = "adm-toast" + (type ? " " + type : "");
+    var text = document.createElement("span");
+    text.textContent = message;
+    el.appendChild(text);
+
+    var closed = false;
+    function dismiss() {
+      if (closed) return;
+      closed = true;
+      el.classList.add("out");
+      setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 220);
+    }
+
+    if (actionLabel && typeof actionFn === "function") {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.textContent = actionLabel;
+      b.addEventListener("click", function () { dismiss(); actionFn(); });
+      el.appendChild(b);
+    }
+    el.addEventListener("click", function (ev) {
+      if (ev.target === el || ev.target === text) dismiss();
+    });
+    host.appendChild(el);
+    setTimeout(dismiss, actionLabel ? 10000 : 4500);
+    return el;
+  }
+
+  function confirmAction(title, message, onConfirm, confirmLabel) {
+    openModal(
+      "<h3>" + esc(title) + "</h3>" +
+      '<p style="margin:.9rem 0 0;color:var(--muted);font-size:.92rem;line-height:1.55">' + esc(message) + "</p>" +
+      '<div class="adm-foot">' +
+      '<button class="btn btn-primary btn-sm" id="cfYes">' + esc(confirmLabel || "Sí, continuar") + "</button>" +
+      '<button class="btn btn-outline btn-sm" data-close>Cancelar</button>' +
+      "</div>"
+    );
+    bindCloseButtons();
+    $("#cfYes").addEventListener("click", async function () {
+      closeModal();
+      await onConfirm();
+    });
+  }
+
   /* ================================================================ CSV */
   function exportCsv(filename, rows, cols) {
-    if (!rows.length) { window.alert("No hay datos para exportar."); return; }
+    if (!rows.length) { notify("No hay datos para exportar.", "warn"); return; }
     function cell(v) {
       if (v == null) return "";
       if (typeof v === "object") v = v.seconds ? new Date(v.seconds * 1000).toISOString() : JSON.stringify(v);
@@ -1377,8 +1454,14 @@
     if (act === "add") {
       arr.push(blankItem(listFieldsFor(listPath)));
     } else if (act === "del") {
-      if (!window.confirm("¿Eliminar este elemento?")) return;
-      arr.splice(i, 1);
+      confirmAction("Eliminar elemento", "¿Eliminar este elemento de la lista?", function () {
+        var list = getPath(A.draft, listPath) || [];
+        list.splice(i, 1);
+        setPath(A.draft, listPath, list);
+        renderTab(A.tab);
+        notify("Elemento eliminado.", "ok");
+      }, "Eliminar");
+      return;
     } else if (act === "up" && i > 0) {
       var tmp = arr[i - 1]; arr[i - 1] = arr[i]; arr[i] = tmp;
     } else if (act === "down" && i < arr.length - 1) {
@@ -1398,7 +1481,7 @@
         var f = inp.files && inp.files[0];
         if (!f) return;
         if (f.size > 400 * 1024) {
-          window.alert("En modo demostración la imagen debe pesar menos de 400 KB. Con Firebase conectado no hay ese límite.");
+          notify("En modo demostración la imagen debe pesar menos de 400 KB. Con Firebase conectado no hay ese límite.", "warn");
           return;
         }
         var fr = new FileReader();
@@ -1455,10 +1538,12 @@
     });
 
     $("#btnReloadContent").addEventListener("click", function () {
-      if (!window.confirm("¿Descartar los cambios no guardados?")) return;
-      A.draft = clone(A.config);
-      renderTab(A.tab);
-      toast($("#contentStatus"), "Cambios descartados.");
+      confirmAction("Descartar cambios", "Se perderán los cambios que no has guardado.", function () {
+        A.draft = clone(A.config);
+        renderTab(A.tab);
+        toast($("#contentStatus"), "Cambios descartados.");
+        notify("Contenido restaurado al último guardado.", "ok");
+      }, "Descartar");
     });
   }
 
@@ -1508,14 +1593,18 @@
       URL.revokeObjectURL(a.href);
     });
 
-    $("#btnResetContent").addEventListener("click", async function () {
-      if (!window.confirm("Esto reemplazará TODO el contenido del sitio por los valores de fábrica. ¿Continuar?")) return;
-      A.draft = clone(window.DEFAULT_CONTENT);
-      await saveConfig(A.draft);
-      A.config = clone(A.draft);
-      renderTab(A.tab);
-      renderJson();
-      toast($("#jsonStatus"), "Contenido restaurado.");
+    $("#btnResetContent").addEventListener("click", function () {
+      confirmAction("Restaurar contenido de fábrica",
+        "Esto reemplazará TODO el contenido del sitio por los valores de fábrica. No se puede deshacer.",
+        async function () {
+          A.draft = clone(window.DEFAULT_CONTENT);
+          await saveConfig(A.draft);
+          A.config = clone(A.draft);
+          renderTab(A.tab);
+          renderJson();
+          toast($("#jsonStatus"), "Contenido restaurado.");
+          notify("Contenido restaurado de fábrica.", "ok");
+        }, "Restaurar");
     });
   }
 
