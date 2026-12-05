@@ -199,16 +199,13 @@ window.DEFAULT_CONTENT = {
     p3_es: "En 2012 adquirió su propia práctica en Silver Spring, Maryland, acercándose a Potomac, la zona donde creció. Hoy la Dra. Facet y su equipo realizan una amplia variedad de procedimientos con especial enfoque en odontología estética, y ella continúa ampliando su formación con seminarios de educación continua."
   },
 
-  /* ---------- Testimonials (PLACEHOLDERS — replace with real reviews) ---------- */
+  /* ---------- Testimonials (enabled after verified reviews are added) ---------- */
   testimonials: {
-    enabled: true,
-    note_en: "Sample layout — replace with real patient reviews from the admin panel.",
-    note_es: "Maquetación de ejemplo — reemplazar con reseñas reales de pacientes desde el panel.",
-    items: [
-      { name: "Patient review 1", meta_en: "Replace with a real review", meta_es: "Reemplazar con una reseña real", text_en: "This is a placeholder card. Open the admin panel to add a genuine review from one of your patients.", text_es: "Esta es una tarjeta de ejemplo. Abre el panel de administración para agregar una reseña real de uno de tus pacientes.", rating: 5 },
-      { name: "Patient review 2", meta_en: "Replace with a real review", meta_es: "Reemplazar con una reseña real", text_en: "This is a placeholder card. Open the admin panel to add a genuine review from one of your patients.", text_es: "Esta es una tarjeta de ejemplo. Abre el panel de administración para agregar una reseña real de uno de tus pacientes.", rating: 5 },
-      { name: "Patient review 3", meta_en: "Replace with a real review", meta_es: "Reemplazar con una reseña real", text_en: "This is a placeholder card. Open the admin panel to add a genuine review from one of your patients.", text_es: "Esta es una tarjeta de ejemplo. Abre el panel de administración para agregar una reseña real de uno de tus pacientes.", rating: 5 }
-    ]
+    /* Keep the section hidden until the practice adds verified patient reviews. */
+    enabled: false,
+    note_en: "",
+    note_es: "",
+    items: []
   },
 
   /* ---------- FAQ ---------- */
@@ -239,17 +236,24 @@ window.DEFAULT_CONTENT = {
   /* ---------- Appointment wizard config ---------- */
   appointment: {
     enabled: true,
+    /* Motivos clínicos: el formulario orienta al paciente por síntomas y no por
+       procedimientos solicitados. La valoración del equipo define el servicio. */
     reasons: [
-      { value: "new-patient", icon: "user", label_en: "I'm a new patient", label_es: "Soy paciente nuevo", hint_en: "First visit or transferring records", hint_es: "Primera visita o traslado de historial" },
-      { value: "cleaning", icon: "tooth", label_en: "Cleaning & check-up", label_es: "Limpieza y revisión", hint_en: "Routine exam and hygiene", hint_es: "Examen de rutina e higiene" },
-      { value: "pain", icon: "heart", label_en: "I'm in pain", label_es: "Tengo dolor", hint_en: "Urgent or emergency visit", hint_es: "Visita urgente o de emergencia" },
-      { value: "cosmetic", icon: "sparkle", label_en: "Cosmetic consultation", label_es: "Consulta estética", hint_en: "Whitening, veneers, bonding", hint_es: "Blanqueamiento, carillas, bonding" },
-      { value: "restorative", icon: "crown", label_en: "Crowns, implants or dentures", label_es: "Coronas, implantes o prótesis", hint_en: "Restorative consultation", hint_es: "Consulta restauradora" },
-      { value: "other", icon: "calendar", label_en: "Something else", label_es: "Otro motivo", hint_en: "We'll call to find out more", hint_es: "Te llamamos para saber más" }
+      { value: "pain", icon: "heart", label_en: "Pain or toothache", label_es: "Dolor o dolor de muela", hint_en: "Pain that needs a dental evaluation", hint_es: "Dolor que necesita valoración dental" },
+      { value: "sensitivity", icon: "xray", label_en: "Sensitivity or discomfort", label_es: "Sensibilidad o molestia", hint_en: "Pain with hot, cold, sweet foods or pressure", hint_es: "Dolor con frío, calor, dulce o presión" },
+      { value: "swelling", icon: "heart", label_en: "Swelling, infection or bad taste", label_es: "Hinchazón, infección o mal sabor", hint_en: "Swelling, pus, fever or an unusual taste", hint_es: "Hinchazón, pus, fiebre o sabor inusual" },
+      { value: "chewing", icon: "tooth", label_en: "Difficulty chewing or opening", label_es: "Dificultad para masticar o abrir", hint_en: "A tooth, jaw or bite problem", hint_es: "Problema en un diente, mandíbula o mordida" },
+      { value: "odor", icon: "gum", label_en: "Persistent bad breath", label_es: "Mal olor persistente", hint_en: "Bad breath or taste that does not go away", hint_es: "Mal olor o sabor que no desaparece" },
+      { value: "damage", icon: "crown", label_en: "Broken, loose or missing tooth", label_es: "Diente roto, flojo o ausente", hint_en: "A dental problem affecting function", hint_es: "Problema dental que afecta la función" },
+      { value: "gums", icon: "gum", label_en: "Bleeding or painful gums", label_es: "Encías con sangrado o dolor", hint_en: "Bleeding, recession or gum discomfort", hint_es: "Sangrado, retracción o molestia en las encías" },
+      { value: "evaluation", icon: "search", label_en: "Other dental symptom", label_es: "Otra molestia dental", hint_en: "Tell us about a symptom that needs evaluation", hint_es: "Cuéntanos una molestia que necesite valoración" }
     ],
     times: ["9:00 am", "9:45 am", "10:30 am", "11:15 am", "12:00 pm", "1:30 pm", "2:15 pm", "3:00 pm"],
-    notice_en: "This form is a request, not a confirmed booking. Our team will call or email you to confirm the exact time.",
-    notice_es: "Este formulario es una solicitud, no una cita confirmada. Nuestro equipo te llamará o escribirá para confirmar la hora exacta."
+    slotMinutes: 45,
+    serviceDays: [1, 2, 3, 4],
+    firstFridayOnly: true,
+    notice_en: "This is a tentative request, not a confirmed booking. Available times are shown for the clinic schedule; our team will confirm the exact time. If no time works, ask us to coordinate another date.",
+    notice_es: "Esta es una solicitud tentativa, no una cita confirmada. Mostramos horarios según la jornada de la clínica; nuestro equipo confirmará la hora exacta. Si no te funciona ningún horario, pídenos coordinar otra fecha."
   },
 
   /* ---------- Documents (web forms replace the old PDFs) ---------- */

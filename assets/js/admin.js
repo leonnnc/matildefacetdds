@@ -237,6 +237,7 @@
 
   async function refreshAll() {
     A.appointments = await store.list("appointments");
+    await syncExistingLocks();
     A.patients = await store.list("patients");
     A.followups = await store.list("followups");
     A.messages = await store.list("messages");
@@ -329,6 +330,121 @@
   }
 
   /* ======================================================== appointments */
+
+  /* ---------------------------------------------------------- schedule locks
+     The public form stores one `availability` document per date+time, which is
+     what stops two patients from taking the same slot. The panel keeps those
+     documents in sync with the real status of every request.               */
+  var CLOSED_STATUS = ["cancelled", "canceled", "rejected"];
+  var LOCK_MS = 5 * 365 * 24 * 60 * 60 * 1000;
+
+  function isClosed(status) {
+    return CLOSED_STATUS.indexOf(String(status || "new").toLowerCase()) > -1;
+  }
+  function slotDocId(date, time) {
+    if (window.FB && window.FB.slotId) return window.FB.slotId(date, time);
+    return (String(date) + "__" + String(time)).replace(/[^a-zA-Z0-9_-]/g, "_");
+  }
+  function sharesSlot(appt) {
+    return A.appointments.some(function (x) {
+      return x.id !== appt.id && x.preferredDate === appt.preferredDate &&
+        x.preferredTime === appt.preferredTime && !isClosed(x.status);
+    });
+  }
+
+  /* A live request blocks its slot; cancelling it frees the slot unless another
+     request still uses the same date and time. */
+  async function syncSlotLock(appt, status) {
+    if (!(window.FB && window.FB.enabled) || !appt) return;
+    var date = appt.preferredDate, time = appt.preferredTime;
+    if (!date || !time) return;
+    var id = slotDocId(date, time);
+    try {
+      if (isClosed(status)) {
+        if (!sharesSlot(appt)) await window.FB.removeAvailability(id);
+      } else {
+        await window.FB.setAvailability(id, {
+          date: date, time: time, status: "occupied", expiresAt: Date.now() + LOCK_MS
+        });
+      }
+    } catch (err) {
+      console.warn("[matildefacetdds.com] Slot lock could not be updated", err);
+    }
+  }
+
+  /* Requests created before slot locking existed may still be missing their
+     availability marker: publish them once per session so old bookings can no
+     longer be duplicated. */
+  var locksSynced = false;
+  async function syncExistingLocks() {
+    if (locksSynced || !(window.FB && window.FB.enabled)) return;
+    locksSynced = true;
+    try {
+      var list = await window.FB.listAvailability();
+      var known = {};
+      list.forEach(function (s) { known[s.id] = s; });
+      var missing = A.appointments.filter(function (a) {
+        if (!a.preferredDate || !a.preferredTime || isClosed(a.status)) return false;
+        var s = known[slotDocId(a.preferredDate, a.preferredTime)];
+        return !s || s.status === "released";
+      });
+      for (var i = 0; i < missing.length; i++) {
+        var a = missing[i];
+        await window.FB.setAvailability(slotDocId(a.preferredDate, a.preferredTime), {
+          date: a.preferredDate, time: a.preferredTime, status: "occupied", expiresAt: Date.now() + LOCK_MS
+        });
+      }
+      if (missing.length) console.info("[matildefacetdds.com] Slot locks published for", missing.length, "existing requests");
+
+      /* Ghost markers: a slot blocked by a request that no longer exists would
+         hide a free time forever, so they are cleaned up here. Live holds from
+         the public form ("reserved") are never touched. */
+      var live = {};
+      A.appointments.forEach(function (a) {
+        if (!a.preferredDate || !a.preferredTime || isClosed(a.status)) return;
+        live[slotDocId(a.preferredDate, a.preferredTime)] = true;
+      });
+      var ghosts = list.filter(function (s) {
+        return String(s.status || "").toLowerCase() === "occupied" && !live[s.id];
+      });
+      for (var j = 0; j < ghosts.length; j++) {
+        await window.FB.removeAvailability(ghosts[j].id);
+      }
+      if (ghosts.length) console.info("[matildefacetdds.com] Released", ghosts.length, "slot markers without an active request");
+    } catch (e) {
+      console.warn("[matildefacetdds.com] Existing slot locks could not be published", e);
+    }
+  }
+
+  /* Two live requests on the same date and time: shown to staff so the duplicate
+     can be rescheduled or cancelled. */
+  function duplicateSlots(rows) {
+    var map = {}, out = [];
+    rows.forEach(function (a) {
+      if (!a.preferredDate || !a.preferredTime || isClosed(a.status)) return;
+      var k = a.preferredDate + "|" + a.preferredTime;
+      (map[k] = map[k] || []).push(a);
+    });
+    Object.keys(map).forEach(function (k) {
+      if (map[k].length > 1) out.push({ date: map[k][0].preferredDate, time: map[k][0].preferredTime, list: map[k] });
+    });
+    return out;
+  }
+  function duplicatesBox(rows) {
+    var groups = duplicateSlots(rows);
+    if (!groups.length) return "";
+    var items = groups.map(function (g) {
+      var names = g.list.map(function (a) {
+        return ((a.firstName || "") + " " + (a.lastName || "")).trim() || a.name || a.email || "—";
+      });
+      return "<li><strong>" + esc(fmtDay(g.date)) + " · " + esc(g.time) + "</strong> — " + esc(names.join(" · ")) + "</li>";
+    }).join("");
+    return '<div style="margin:0 0 1rem;padding:.85rem 1rem;border:1px solid #e3b7b7;border-radius:10px;background:#fdf4f4;color:#8a2c2c;font-size:.88rem">' +
+      "<strong>Horarios duplicados</strong>" +
+      '<div style="margin-top:.2rem">Dos o más solicitudes activas comparten el mismo horario. Reprograma o cancela una.</div>' +
+      '<ul style="margin:.5rem 0 0 1.1rem">' + items + "</ul></div>";
+  }
+
   function apptTable(rows, compact) {
     var head = "<thead><tr><th>Fecha de solicitud</th><th>Paciente</th><th>Motivo</th>" +
       (compact ? "" : "<th>Preferencia</th>") +
@@ -359,7 +475,8 @@
       if (st && (a.status || "new") !== st) return false;
       return true;
     });
-    $("#apptWrap").innerHTML = rows.length ? tableWrap(apptTable(rows)) : emptyBox("No hay citas que coincidan.", "calendar");
+    $("#apptWrap").innerHTML = duplicatesBox(A.appointments) +
+      (rows.length ? tableWrap(apptTable(rows)) : emptyBox("No hay citas que coincidan.", "calendar"));
   }
 
   function apptModal(id) {
@@ -394,10 +511,14 @@
     );
 
     $("#mApptSave").addEventListener("click", async function () {
+      var nextStatus = $("#mApptStatus").value;
       await store.update("appointments", id, {
-        status: $("#mApptStatus").value,
+        status: nextStatus,
         notesInternal: $("#mApptNote").value
       });
+      /* The slot marker publishes only a date and time — no patient data ever
+         reaches the public booking form. */
+      await syncSlotLock(a, nextStatus);
       closeModal();
       await refreshAll();
     });
@@ -413,7 +534,11 @@
       if (s) return apptModal(s.getAttribute("data-appt-status"));
       if (d) {
         if (!window.confirm("¿Eliminar esta solicitud de cita?")) return;
-        await store.remove("appointments", d.getAttribute("data-appt-del"));
+        var delId = d.getAttribute("data-appt-del");
+        var appt = A.appointments.filter(function (x) { return x.id === delId; })[0];
+        await store.remove("appointments", delId);
+        /* Deleting a request frees its slot, unless another request uses it. */
+        if (appt) await syncSlotLock(appt, "cancelled");
         await refreshAll();
       }
     });

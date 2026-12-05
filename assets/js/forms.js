@@ -82,7 +82,65 @@
     var alertBox = $("#wizAlert");
     var submitted = false;
     var step = 0;
+    var occupied = [];   /* public availability docs — date/time/status only */
+    var unwatch = null;  /* live availability listener */
+    var watchingDate = "";
     var state = { reason: "", reasonLabel: "", date: "", time: "" };
+
+    /* Identifies this visitor's own hold, so a retry after a network error can
+       finish the claim instead of being told their own slot is taken. */
+    function clientToken() {
+      var k = "fd_slot_token", v = "";
+      try { v = sessionStorage.getItem(k) || ""; } catch (e) {}
+      if (!v) {
+        v = Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+        try { sessionStorage.setItem(k, v); } catch (e) {}
+      }
+      return v;
+    }
+
+    function isFirstFriday(date) {
+      return date.getDay() === 5 && date.getDate() <= 7;
+    }
+
+    function isServiceDate(iso) {
+      if (!iso) return false;
+      var d = new Date(iso + "T12:00:00");
+      var cfg = window.SITE.content.appointment || {};
+      var days = cfg.serviceDays || [1, 2, 3, 4];
+      return days.indexOf(d.getDay()) > -1 || (cfg.firstFridayOnly && isFirstFriday(d));
+    }
+
+    function nextServiceDate(d) {
+      var candidate = new Date(d.getTime());
+      for (var i = 0; i < 14; i++) {
+        candidate.setDate(candidate.getDate() + 1);
+        var iso = new Date(candidate.getTime() - candidate.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+        if (isServiceDate(iso)) return iso;
+      }
+      return nextBusinessDay(d);
+    }
+
+    /* A slot is identified by date + time, exactly as it is stored. */
+    function slotKey(date, time) {
+      return (String(date || "") + "__" + String(time || "")).replace(/[^a-zA-Z0-9_-]/g, "_");
+    }
+
+    /* Cancelled requests release their slot; an abandoned hold expires. */
+    function slotFree(item) {
+      var st = String((item && item.status) || "").toLowerCase();
+      if (["cancelled", "canceled", "rejected", "released", "free", "open"].indexOf(st) > -1) return true;
+      if (st === "reserved" && Number(item.expiresAt || 0) < Date.now()) return true;
+      return false;
+    }
+
+    function isOccupied(date, time) {
+      var key = slotKey(date, time);
+      return occupied.some(function (item) {
+        var id = item.id || slotKey(item.date || item.preferredDate, item.time || item.preferredTime);
+        return id === key && !slotFree(item);
+      });
+    }
 
     /* ---- render choices from content ---- */
     var reasons = (window.SITE.content.appointment && window.SITE.content.appointment.reasons) || [];
@@ -98,18 +156,92 @@
 
     var times = (window.SITE.content.appointment && window.SITE.content.appointment.times) || [];
     var slotWrap = $("#timeSlots");
-    if (slotWrap) {
+    var dateInput = $("#apDate");
+
+    function currentDate() { return dateInput ? dateInput.value : ""; }
+
+    /* The visitor's pick was taken by someone else while they were choosing. */
+    function slotTaken() {
+      state.time = "";
+      if (step > 1) { step = 1; paint(); }
+      renderSlots();
+      showAlert(alertBox, "err", t("wiz.slotTaken"));
+      root.scrollIntoView({ block: "start", behavior: "smooth" });
+    }
+
+    function renderSlots() {
+      if (!slotWrap) return;
+      var date = currentDate();
+      if (!isServiceDate(date)) {
+        slotWrap.innerHTML = '<p class="hint">' + window.SITE.esc(t("wiz.closedDate")) + "</p>";
+        state.time = "";
+        return;
+      }
+      if (state.time && isOccupied(date, state.time)) { slotTaken(); return; }
       slotWrap.innerHTML = times.map(function (tm) {
-        return '<button type="button" class="slot" data-time="' + window.SITE.esc(tm) + '">' + window.SITE.esc(tm) + "</button>";
+        var busySlot = isOccupied(date, tm);
+        return '<button type="button" class="slot' + (busySlot ? " is-occupied" : "") +
+          (state.time === tm ? " selected" : "") + '" data-time="' + window.SITE.esc(tm) + '"' +
+          (busySlot ? ' disabled aria-disabled="true"' : "") + ">" + window.SITE.esc(tm) +
+          (busySlot ? '<span class="slot-tag">' + window.SITE.esc(t("wiz.occupied")) + "</span>" : "") +
+          "</button>";
       }).join("");
     }
 
-    var dateInput = $("#apDate");
+    async function loadOccupied() {
+      if (!(window.FB && window.FB.enabled)) {
+        occupied = [];
+        renderSlots();
+        return;
+      }
+      try {
+        /* Never expose patient records to the public form. Availability contains
+           only date/time/status and is readable without a staff session. */
+        occupied = await window.FB.listAvailability(currentDate());
+      } catch (e) {
+        console.warn("[matildefacetdds.com] Availability could not be loaded", e);
+      }
+      renderSlots();
+    }
+
+    /* Someone else books → the slot is disabled here immediately, without a
+       page reload, so nobody fills the whole form for a time that is gone. */
+    function watchOccupied() {
+      if (!(window.FB && window.FB.enabled && window.FB.watchAvailability)) return;
+      var date = currentDate();
+      if (unwatch && watchingDate === date) return;
+      if (unwatch) { try { unwatch(); } catch (e) {} unwatch = null; }
+      watchingDate = date;
+      unwatch = window.FB.watchAvailability(date, function (list) {
+        occupied = list || [];
+        renderSlots();
+      });
+    }
+
     if (dateInput) {
-      var minIso = nextBusinessDay(new Date());
+      var minIso = nextServiceDate(new Date());
       dateInput.min = minIso;
       if (!dateInput.value) { dateInput.value = minIso; state.date = formatDate(minIso); }
+      dateInput.addEventListener("change", function () {
+        if (dateInput.value && !isServiceDate(dateInput.value)) {
+          showAlert(alertBox, "err", t("wiz.closedDate"));
+          dateInput.value = "";
+          state.date = "";
+        } else {
+          state.date = dateInput.value ? formatDate(dateInput.value) : "";
+        }
+        state.time = "";
+        renderSlots();
+        loadOccupied();
+        watchOccupied();
+      });
     }
+    renderSlots();
+    document.addEventListener("fb-ready", function () { loadOccupied(); watchOccupied(); }, { once: true });
+    if (window.FB && window.FB.ready) { loadOccupied(); watchOccupied(); }
+    document.addEventListener("visibilitychange", function () {
+      if (!document.hidden) loadOccupied();
+    });
 
     var notice = $("#wizNotice");
     if (notice) notice.textContent = window.SITE.L(window.SITE.content.appointment, "notice");
@@ -139,8 +271,8 @@
         return true;
       }
       if (step === 1) {
-        if (!dateInput || !dateInput.value) { showAlert(alertBox, "err", t("form.errRequired")); return false; }
-        if (!state.time) { showAlert(alertBox, "err", t("form.errRequired")); return false; }
+        if (!dateInput || !dateInput.value || !isServiceDate(dateInput.value)) { showAlert(alertBox, "err", t("wiz.closedDate")); return false; }
+        if (!state.time || isOccupied(dateInput.value, state.time)) { showAlert(alertBox, "err", t("wiz.slotHint")); return false; }
         return true;
       }
       if (step === 2) {
@@ -181,6 +313,8 @@
           if (step === 1) summarize();
           step++;
           paint();
+          /* Landing on "date & time" always shows a fresh availability list. */
+          if (step === 1) await loadOccupied();
           if (step === 3) summarize();
           root.scrollIntoView({ block: "start", behavior: "smooth" });
           return;
@@ -222,7 +356,7 @@
 
     root.addEventListener("click", function (ev) {
       var slot = ev.target.closest(".slot");
-      if (!slot) return;
+      if (!slot || slot.disabled) return;
       $$(".slot", root).forEach(function (s) { s.classList.remove("selected"); });
       slot.classList.add("selected");
       state.time = slot.getAttribute("data-time");
@@ -248,12 +382,17 @@
     /* ---- submit ---- */
     async function submit() {
       if (submitted) return;
+      var date = currentDate();
+      var time = state.time;
+      if (!date || !time || !isServiceDate(date) || isOccupied(date, time)) { slotTaken(); return; }
+
       var payload = {
         type: "appointment",
         reason: state.reason,
         reasonLabel: state.reasonLabel,
-        preferredDate: ($("#apDate") || {}).value || "",
-        preferredTime: state.time,
+        preferredDate: date,
+        preferredTime: time,
+        slotId: slotKey(date, time),
         firstName: $("#apFirst").value.trim(),
         lastName: $("#apLast").value.trim(),
         email: $("#apEmail").value.trim(),
@@ -268,7 +407,24 @@
       busy(btnNext, true);
       try {
         if (window.FB && window.FB.enabled) {
+          /* 1. Fresh read of the schedule — the cached list may be stale. */
+          await loadOccupied();
+          if (isOccupied(date, time)) { slotTaken(); return; }
+
+          /* 2. Claim the slot. Its document ID is the date+time, so the
+                database itself rejects a second claim of the same slot. */
+          var claim = await window.FB.reserveSlot(date, time, clientToken());
+          if (!claim.ok && claim.conflict) { slotTaken(); return; }
+          /* A write error (for example security rules not published yet) must
+             never leave a patient unable to book: the request is still stored
+             and the console reports what staff needs to fix. */
+          if (!claim.ok) {
+            console.warn("[matildefacetdds.com] Slot could not be claimed — check firestore.rules.", claim.error);
+          }
+
+          /* 3. Store the request and make the hold permanent. */
           await window.FB.add("appointments", payload);
+          await window.FB.holdSlot(date, time, claim.token || clientToken());
           localStorage.removeItem("fd_apt_draft");
         } else {
           stored("fd_apt_last", JSON.stringify(payload));

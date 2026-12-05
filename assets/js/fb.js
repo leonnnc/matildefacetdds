@@ -21,6 +21,137 @@ const FB = {
   doc: null, setDoc: null, getDoc: null,
   collection: null, addDoc: null, getDocs: null, updateDoc: null, deleteDoc: null,
   query: null, orderBy: null, limit: null, where: null, serverTimestamp: null, onSnapshot: null,
+  /* Public, non-identifying schedule data only. */
+  async listAvailability(date = "") {
+    if (!this.enabled) return [];
+    const constraints = [];
+    /* One day at a time: the schedule stays small and accurate even after
+       years of bookings. */
+    if (date) constraints.push(this.where("date", "==", date));
+    constraints.push(this.limit(200));
+    const snap = await this.getDocs(this.query(this.collection(this.db, "availability"), ...constraints));
+    return snap.docs.map(d => ({ id: d.id, ...d.data() }));
+  },
+  async setAvailability(id, data) {
+    if (!this.enabled) throw new Error("Firebase is not configured.");
+    await this.setDoc(this.doc(this.db, "availability", id), data, { merge: true });
+  },
+  async removeAvailability(id) {
+    if (!this.enabled) throw new Error("Firebase is not configured.");
+    await this.deleteDoc(this.doc(this.db, "availability", id));
+  },
+
+  /* ---- Appointment slot claims ---------------------------------------------
+     Each date+time is ONE document, and its ID is built from the date and the
+     time. Firestore guarantees document IDs are unique, so when two visitors
+     try to take the same slot at the same moment only one write can win: the
+     second one is rejected by the database itself (not by a JavaScript check).
+
+     Lifecycle of a slot document:
+       reserved  → temporary hold while the request is being stored
+       occupied  → permanent block (stored request / staff confirmation)
+       released  → hold abandoned; the slot can be claimed again
+     A hold also carries `expiresAt`, so an abandoned one frees itself.
+     `token` identifies the visitor that created the hold.                     */
+  RESERVE_MS: 10 * 60 * 1000,                       /* hold duration: 10 min */
+  HOLD_MS: 5 * 365 * 24 * 60 * 60 * 1000,           /* confirmed: 5 years   */
+  FREE_STATUS: ["cancelled", "canceled", "rejected", "released", "free", "open"],
+
+  slotId(date, time) {
+    return (String(date || "") + "__" + String(time || "")).replace(/[^a-zA-Z0-9_-]/g, "_");
+  },
+
+  slotIsFree(data, now = Date.now()) {
+    if (!data) return true;
+    const status = String(data.status || "").toLowerCase();
+    if (this.FREE_STATUS.indexOf(status) > -1) return true;
+    if (status === "reserved" && Number(data.expiresAt || 0) < now) return true;
+    return false;
+  },
+
+  async getSlot(date, time) {
+    if (!this.enabled) return null;
+    const snap = await this.getDoc(this.doc(this.db, "availability", this.slotId(date, time)));
+    return snap.exists() ? { id: snap.id, ...snap.data() } : null;
+  },
+
+  /* Claims a slot. Resolves { ok:true, slotId, token } or { ok:false, conflict }.
+     A visitor that already owns a live hold on this slot gets ok:true again,
+     so retrying a failed submission never punishes the same person. */
+  async reserveSlot(date, time, token) {
+    const id = this.slotId(date, time);
+    if (!this.enabled) return { ok: true, slotId: id, token: token || "" };
+
+    const ref = this.doc(this.db, "availability", id);
+    const now = Date.now();
+    const snap = await this.getDoc(ref);
+    const current = snap.exists() ? snap.data() : null;
+    const mine = !!(current && token && current.token === token);
+    const taken = !!(current && !this.slotIsFree(current, now));
+
+    if (taken && !mine) return { ok: false, conflict: true };
+    if (taken && mine) return { ok: true, slotId: id, token: current.token };
+
+    const payload = {
+      date: String(date),
+      time: String(time),
+      status: "reserved",
+      expiresAt: now + this.RESERVE_MS,
+      /* The holder's token: only the holder can extend or confirm a live hold.
+         An expired or released hold switches owner, so a new visitor gets it. */
+      token: token || (current && current.token) || "",
+      updatedAt: this.serverTimestamp()
+    };
+
+    try {
+      await this.setDoc(ref, payload);
+    } catch (err) {
+      /* Someone else wrote this slot between our read and our write. */
+      const check = await this.getDoc(ref).catch(() => null);
+      if (check && check.exists() && check.data().token !== token) {
+        return { ok: false, conflict: true };
+      }
+      return { ok: false, conflict: false, error: err };
+    }
+    return { ok: true, slotId: id, token: payload.token };
+  },
+
+  /* Turns the temporary hold into a permanent block once the request is saved. */
+  async holdSlot(date, time, token) {
+    if (!this.enabled) return false;
+    try {
+      await this.setDoc(this.doc(this.db, "availability", this.slotId(date, time)), {
+        date: String(date),
+        time: String(time),
+        status: "occupied",
+        expiresAt: Date.now() + this.HOLD_MS,
+        token: token || ""
+      }, { merge: true });
+      return true;
+    } catch (err) {
+      console.warn("[matildefacetdds.com] Slot could not be marked as occupied", err);
+      return false;
+    }
+  },
+
+  /* Live availability: other visitors' claims appear here instantly. */
+  watchAvailability(date, cb) {
+    if (!this.enabled || !this.onSnapshot) return () => {};
+    try {
+      const base = this.collection(this.db, "availability");
+      const q = date
+        ? this.query(base, this.where("date", "==", date), this.limit(200))
+        : this.query(base, this.limit(200));
+      return this.onSnapshot(
+        q,
+        snap => cb(snap.docs.map(d => ({ id: d.id, ...d.data() }))),
+        err => console.warn("[matildefacetdds.com] Availability listener stopped", err)
+      );
+    } catch (e) {
+      console.warn("[matildefacetdds.com] Availability listener failed", e);
+      return () => {};
+    }
+  },
   signInWithEmailAndPassword: null, signOut: null, onAuthStateChanged: null,
   ref: null, uploadBytes: null, getDownloadURL: null, deleteObject: null,
 

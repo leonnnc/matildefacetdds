@@ -124,6 +124,12 @@ Tiempo estimado: 10–15 minutos. Todo con el plan gratuito (Spark).
 Estas reglas permiten que cualquiera envíe una cita o un mensaje, pero que **solo el personal
 con sesión iniciada** los lea o los edite. Los datos de pacientes son siempre privados.
 
+> **Importante — horarios:** la colección `availability` tiene una regla especial que permite a
+> un visitante **reclamar un horario libre**, pero no modificarlo después. Si publicas el sitio sin
+> volver a pegar `firestore.rules`, el formulario seguirá aceptando citas (no se bloquea al
+> paciente) pero **no podrá impedir el doble agendamiento**. Vuelve a pegar las reglas siempre que
+> actualices el proyecto.
+
 ### 4.6 Obtener las claves de configuración web
 
 1. **Configuración del proyecto** (rueda dentada, arriba a la izquierda) → pestaña **General**.
@@ -236,6 +242,7 @@ actualiza automáticamente.
 |-----------|-----------|------------------|
 | `site/config` | Todo el contenido del sitio (documento único) | Público |
 | `appointments` | Solicitudes de cita | Solo personal |
+| `availability` | Un documento por **fecha + hora**: qué horarios ya están tomados (sin datos del paciente) | Público (solo fecha/hora/estado) |
 | `messages` | Mensajes de contacto y solicitudes de historial | Solo personal |
 | `patients` | Fichas de pacientes | Solo personal |
 | `followups` | Seguimiento de pacientes | Solo personal |
@@ -262,6 +269,29 @@ Ejemplo de documento en `appointments`:
   "createdAt": "…"
 }
 ```
+
+### Un horario, un solo paciente
+
+Cada combinación de **fecha + hora** es un único documento en `availability`, y su identificador se
+construye con la fecha y la hora (`2026-10-01__9_45_am`). Como Firestore no permite dos documentos
+con el mismo identificador, **la base de datos decide quién llega primero**: si dos personas envían
+la misma hora al mismo tiempo, solo una escritura se guarda y la otra se rechaza. No depende de una
+comprobación del navegador.
+
+Cómo se comporta el formulario:
+
+1. La lista de horarios se actualiza **en vivo**: cuando alguien reserva, ese horario se desactiva
+   en las demás pantallas abiertas sin recargar la página.
+2. Al enviar, el sistema vuelve a leer la agenda, **reclama** el horario y después guarda la
+   solicitud. Ese reclamo queda como reserva temporal de 10 minutos y, al guardarse la cita, pasa a
+   bloqueo permanente.
+3. Si el horario se ocupó mientras el paciente rellenaba el formulario, vuelve al paso de fecha y
+   hora con el mensaje «Otra persona acaba de reservar esa fecha y hora».
+4. Cancelar o eliminar una cita **libera el horario** (salvo que otra solicitud activa use la misma
+   fecha y hora).
+5. Al abrir el panel, el personal publica los bloqueos que falten para las citas antiguas y elimina
+   bloqueos «fantasma» de citas que ya no existen. Si hay solicitudes activas con el mismo horario,
+   la sección **Citas** muestra un aviso de *horarios duplicados* para reprogramarlas.
 
 ---
 

@@ -39,6 +39,54 @@ service cloud.firestore {
       allow read, update, delete: if signedIn();
     }
 
+    /* ------------------------------- Slot availability (unique per date+time)
+       Contains no patient information. There is exactly ONE document per
+       date and time, so Firestore's own document-ID uniqueness decides who
+       gets a slot: the first visitor to create it wins and the second write
+       of the same ID is rejected. That is what prevents double bookings.
+
+       Visitor writes are limited to a temporary hold ("reserved") that only
+       the visitor who created it can extend or confirm, and staff keeps the
+       permanent "occupied" records.                                        */
+    match /availability/{id} {
+      allow read: if true;
+
+      allow create: if signedIn() ||
+                    (request.resource.data.keys()
+                       .hasOnly(["date", "time", "status", "expiresAt", "token", "slotId", "appointmentId", "updatedAt", "createdAt"])
+                     && request.resource.data.date is string
+                     && request.resource.data.date.matches("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+                     && request.resource.data.time is string
+                     && request.resource.data.time.size() <= 16
+                     && request.resource.data.status == "reserved"
+                     && request.resource.data.token is string
+                     && request.resource.data.token.size() >= 6
+                     && request.resource.data.expiresAt is number
+                     && request.resource.data.expiresAt > request.time.toMillis()
+                     && request.resource.data.expiresAt <= request.time.toMillis() + 3600000);
+
+      /* Only the holder (same token) may keep a live hold alive or turn it into
+         a permanent block. A hold that expired or was released switches owner,
+         so the slot can be booked again.                                    */
+      allow update: if signedIn() ||
+                    (resource.data.status in ["reserved", "released"]
+                     && request.resource.data.keys()
+                          .hasOnly(["date", "time", "status", "expiresAt", "token", "slotId", "appointmentId", "updatedAt", "createdAt"])
+                     && request.resource.data.date == resource.data.date
+                     && request.resource.data.time == resource.data.time
+                     && request.resource.data.status in ["reserved", "occupied"]
+                     && request.resource.data.token is string
+                     && request.resource.data.token.size() >= 6
+                     && request.resource.data.expiresAt is number
+                     && request.resource.data.expiresAt > request.time.toMillis()
+                     && (request.resource.data.token == resource.data.token
+                         || resource.data.status == "released"
+                         || (resource.data.expiresAt is number
+                             && resource.data.expiresAt < request.time.toMillis())));
+
+      allow delete: if signedIn();
+    }
+
     /* --------------------------------- Contact & records requests ---------
        Same pattern as appointments.                                       */
     match /messages/{id} {

@@ -177,7 +177,8 @@ window.SITE = (function () {
   function renderTestimonials() {
     var section = el("testimonialsSection");
     var tst = c().testimonials || {};
-    if (section && tst.enabled === false) { section.style.display = "none"; return; }
+    if (section) section.style.display = tst.enabled === false ? "none" : "";
+    if (tst.enabled === false) return;
     var wrap = el("testiTrack");
     if (!wrap) return;
     var stars = function (n) {
@@ -243,9 +244,10 @@ window.SITE = (function () {
   }
 
   function infoRow(ic, labelKey, value, href) {
+    var safeValue = String(value == null ? "" : value);
     var inner = href
-      ? '<a href="' + esc(href) + '"' + (/^https?:/.test(href) ? ' target="_blank" rel="noopener"' : "") + ">" + value + "</a>"
-      : "<div>" + value + "</div>";
+      ? '<a href="' + esc(href) + '"' + (/^https?:/.test(href) ? ' target="_blank" rel="noopener"' : "") + ">" + safeValue + "</a>"
+      : "<div>" + safeValue + "</div>";
     return '<div class="info-row"><span class="ico">' + icon(ic) + "</span><div>" +
       "<strong>" + t("visit." + labelKey) + "</strong>" + inner + "</div></div>";
   }

@@ -5,6 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Book an appointment | matildefacetdds.com — Silver Spring, MD</title>
 <meta name="description" content="Request your dental appointment online at matildefacetdds.com in Silver Spring, Maryland. Bilingual English and Spanish team.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="matildefacetdds.com">
+<meta property="og:title" content="Book an appointment | matildefacetdds.com">
+<meta property="og:description" content="Request a tentative dental appointment with our bilingual team in Silver Spring, Maryland.">
+<meta property="og:url" content="https://www.matildefacetdds.com/appointment.html">
+<meta property="og:image" content="https://www.matildefacetdds.com/assets/img/hero-1.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://www.matildefacetdds.com/assets/img/hero-1.jpg">
 <meta name="theme-color" content="#0E7C86">
 <link rel="canonical" href="https://www.matildefacetdds.com/appointment.html">
 <link rel="icon" type="image/svg+xml" href="assets/img/favicon.svg">
@@ -81,15 +89,21 @@
             <!-- STEP 2 -->
             <div class="step-panel">
               <h3 data-i18n="wiz.whenTitle">When would you like to come?</h3>
-              <p class="step-sub" data-i18n="wiz.whenSub">Choose a preferred date and time.</p>
+              <p class="step-sub" data-i18n="wiz.whenSub">Choose a tentative date and time from the clinic schedule.</p>
+              <div class="schedule-notice" role="note">
+                <strong data-i18n="wiz.scheduleTitle">Tentative availability</strong>
+                <span data-i18n="wiz.scheduleNote">Times shown follow the clinic hours. A request is not confirmed until our team contacts you.</span>
+              </div>
               <div class="field">
                 <label for="apDate" data-i18n="form.date">Preferred date</label>
                 <input type="date" id="apDate" name="date" required>
                 <div class="err"></div>
+                <div class="hint" id="dateAvailability" data-i18n="wiz.dateHint">Closed days and dates without service are not selectable.</div>
               </div>
               <div class="field">
                 <label data-i18n="form.time">Preferred time</label>
                 <div class="slots" id="timeSlots"></div>
+                <div class="hint" id="slotAvailability" data-i18n="wiz.slotHint">Occupied times cannot be selected. If nothing works, we will coordinate another date and time.</div>
               </div>
             </div>
 
