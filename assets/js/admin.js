@@ -309,7 +309,11 @@
       return '<div class="stat"><span class="ico">' + icon(s.icon) + '</span><div><div class="n">' + s.n + '</div><div class="l">' + s.l + "</div></div></div>";
     }).join("");
 
-    var recent = A.appointments.slice(0, 6);
+    /* Upcoming appointments first: the dashboard answers "quién viene y cuándo". */
+    var recent = A.appointments
+      .filter(function (a) { return !isClosed(a.status); })
+      .sort(function (a, b) { return slotSortKey(a) - slotSortKey(b); })
+      .slice(0, 6);
     $("#admRecent").innerHTML = recent.length
       ? tableWrap(apptTable(recent, true))
       : emptyBox("Aún no hay solicitudes de cita.");
@@ -456,29 +460,138 @@
     return ((a.firstName || "") + " " + (a.lastName || "")).trim() || a.name || a.email || "—";
   }
 
+  /* "9:45 am" -> minutes after midnight, so times can be ordered. */
+  function timeMinutes(t) {
+    var m = /^(\d{1,2}):(\d{2})\s*(am|pm)?$/i.exec(String(t || "").trim());
+    if (!m) return 0;
+    var h = parseInt(m[1], 10) % 12;
+    if (/pm/i.test(m[3] || "")) h += 12;
+    return h * 60 + parseInt(m[2], 10);
+  }
+
+  /* Upcoming appointments first (soonest on top); past ones after, newest first. */
+  function slotSortKey(a) {
+    if (!a.preferredDate) return 2e15;
+    var stamp = Date.parse(a.preferredDate + "T00:00:00") + timeMinutes(a.preferredTime) * 60000;
+    var todayStart = new Date(new Date().toDateString()).getTime();
+    return stamp >= todayStart ? stamp - todayStart : 1e15 + (todayStart - stamp);
+  }
+
+  /* The appointment itself is what matters, so its date and time lead. */
+  function apptWhen(a) {
+    if (!a.preferredDate) {
+      return '<span style="color:var(--muted)">Sin fecha asignada</span>';
+    }
+    var now = new Date();
+    var offset = now.getTimezoneOffset() * 60000;
+    var today = new Date(now.getTime() - offset).toISOString().slice(0, 10);
+    var tomorrow = new Date(now.getTime() + 86400000 - offset).toISOString().slice(0, 10);
+    var badge = a.preferredDate === today ? ' <span class="pill confirmed">Hoy</span>'
+      : a.preferredDate === tomorrow ? ' <span class="pill new">Mañana</span>' : "";
+    return "<strong>" + esc(fmtDay(a.preferredDate)) + "</strong>" + badge +
+      '<div class="appt-time">' + esc(a.preferredTime || "hora por confirmar") + "</div>" +
+      (a.proposalAt ? '<span class="pill new" style="margin-top:.25rem">Propuesta enviada</span>'
+        : a.rescheduledAt ? '<span class="pill done" style="margin-top:.25rem">Reprogramada</span>' : "");
+  }
+
   function apptTable(rows, compact) {
-    var head = "<thead><tr><th>Fecha de solicitud</th><th>Paciente</th><th>Motivo</th>" +
-      (compact ? "" : "<th>Preferencia</th>") +
+    var head = "<thead><tr><th>Cita</th><th>Paciente</th><th>Motivo</th>" +
+      (compact ? "" : "<th>Solicitada</th>") +
       "<th>Estado</th><th>Acciones</th></tr></thead>";
     var body = rows.map(function (a) {
       var pending = (a.status || "new") === "new";
       return "<tr>" +
-        "<td>" + esc(fmt(a.createdAt)) + "</td>" +
+        '<td class="appt-when">' + apptWhen(a) + "</td>" +
         "<td><strong>" + esc(apptName(a)) + "</strong><br>" +
         '<span style="color:var(--muted);font-size:.82rem">' + esc(a.email || "") + "<br>" + esc(a.phone || "") + "</span></td>" +
         "<td>" + esc(a.reasonLabel || a.reason || "—") + "</td>" +
-        (compact ? "" : "<td>" + esc(fmtDay(a.preferredDate)) +
-          (a.proposalAt ? ' <span class="pill new">Propuesta</span>' : "") +
-          "<br><span style=\"color:var(--muted);font-size:.82rem\">" + esc(a.preferredTime || "") + "</span></td>") +
+        (compact ? "" : '<td><span style="color:var(--muted);font-size:.82rem">' + esc(fmt(a.createdAt)) + "</span></td>") +
         "<td>" + statusPill(a.status) + "</td>" +
         '<td><div class="actions">' +
         (pending ? '<button type="button" class="act approve" data-appt-approve="' + esc(a.id) + '" title="Aprobar esta cita tal como la pidió el paciente">' + icon("checkCircle") + "<span>Aprobar</span></button>" : "") +
         '<button type="button" class="act" data-appt-resched="' + esc(a.id) + '" title="Proponer otra fecha u hora">' + icon("calendar") + "<span>Cambiar fecha</span></button>" +
+        '<button type="button" class="act" data-appt-msg="' + esc(a.id) + '" title="Enviar un mensaje al paciente con la fecha de la cita">' + icon("mail") + "<span>Mensaje</span></button>" +
         '<button type="button" data-appt-view="' + esc(a.id) + '" title="Ver el detalle completo">' + icon("search") + "</button>" +
         '<button type="button" class="danger" data-appt-del="' + esc(a.id) + '" title="Eliminar la solicitud">' + icon("trash") + "</button>" +
         "</div></td></tr>";
     }).join("");
     return '<table class="adm-table">' + head + "<tbody>" + (body || "") + "</tbody></table>";
+  }
+
+  /* Message to the patient — used for confirmations and date changes. */
+  function apptMessage(id) {
+    var a = A.appointments.filter(function (x) { return x.id === id; })[0];
+    if (!a) return;
+
+    var changed = !!(a.rescheduledAt || a.proposalAt);
+    var when = (a.preferredDate ? fmtDay(a.preferredDate) : "por confirmar") +
+      (a.preferredTime ? " a las " + a.preferredTime : "");
+    var clinic = (A.config && A.config.contact) || {};
+    var phone = clinic.phone || "";
+    var subject = changed ? "Cambio de fecha de tu cita" : "Tu cita con Matilde E. Facet DDS";
+    var body = "Hola " + (a.firstName || "") + ",\n\n" +
+      (changed ? "Te escribimos para avisarte del cambio de fecha de tu cita: " : "Te confirmamos tu cita: ") +
+      when + ".\n\n" +
+      "Si ese horario no te sirve, responde a este mensaje" +
+      (phone ? " o llámanos al " + phone : "") + " y lo ajustamos.\n\n" +
+      "Gracias,\nMatilde E. Facet DDS\nmatildefacetdds.com";
+
+    openModal(
+      "<h3>Enviar mensaje al paciente</h3>" +
+      '<div class="dl">' +
+      dlRow("Paciente", apptName(a)) +
+      dlRow("Cita", when) +
+      dlRow("Correo", a.email || "—") +
+      dlRow("Teléfono", a.phone || "—") +
+      "</div>" +
+      '<div class="ed-field"><label for="msgSubject">Asunto</label>' +
+      '<input type="text" id="msgSubject" value="' + esc(subject) + '"></div>' +
+      '<div class="ed-field"><label for="msgBody">Mensaje</label>' +
+      '<textarea id="msgBody" rows="8">' + esc(body) + "</textarea></div>" +
+      '<div class="adm-foot">' +
+      (a.email ? '<button class="btn btn-primary btn-sm" id="msgMail">Enviar por correo</button>' : "") +
+      (a.phone ? '<a class="btn btn-outline btn-sm" id="msgWa" target="_blank" rel="noopener" href="#">Enviar por WhatsApp</a>' : "") +
+      '<button class="btn btn-outline btn-sm" id="msgCopy">Copiar mensaje</button>' +
+      '<button class="btn btn-outline btn-sm" data-close>Cerrar</button>' +
+      "</div>"
+    );
+    bindCloseButtons();
+
+    function current() {
+      return { s: $("#msgSubject").value, b: $("#msgBody").value };
+    }
+
+    if ($("#msgMail")) {
+      $("#msgMail").addEventListener("click", function () {
+        var c = current();
+        window.location.href = "mailto:" + (a.email || "") +
+          "?subject=" + encodeURIComponent(c.s) + "&body=" + encodeURIComponent(c.b);
+        notify("Abriendo tu correo con el mensaje listo.", "ok");
+      });
+    }
+
+    if ($("#msgWa")) {
+      var wa = $("#msgWa");
+      var digits = String(a.phone || "").replace(/\D/g, "");
+      if (digits.length === 10) digits = "1" + digits;  /* US number without country code */
+      wa.setAttribute("href", "https://wa.me/" + digits);
+      wa.addEventListener("click", function () {
+        var c = current();
+        wa.setAttribute("href", "https://wa.me/" + digits + "?text=" + encodeURIComponent(c.b));
+      });
+    }
+
+    if ($("#msgCopy")) {
+      $("#msgCopy").addEventListener("click", async function () {
+        var c = current();
+        try {
+          await navigator.clipboard.writeText(c.s + "\n\n" + c.b);
+          notify("Mensaje copiado al portapapeles.", "ok");
+        } catch (e) {
+          notify("No se pudo copiar automáticamente. Selecciona el texto y cópialo a mano.", "warn");
+        }
+      });
+    }
   }
 
   /* ------------------------------------------------- approval & rescheduling */
@@ -751,8 +864,10 @@
   async function onApptAction(ev) {
     var v = ev.target.closest("[data-appt-view]"), d = ev.target.closest("[data-appt-del]"), s = ev.target.closest("[data-appt-status]");
     var ap = ev.target.closest("[data-appt-approve]"), rs = ev.target.closest("[data-appt-resched]");
+    var mg = ev.target.closest("[data-appt-msg]");
     if (ap) return apptApprove(ap.getAttribute("data-appt-approve"));
     if (rs) return apptReschedule(rs.getAttribute("data-appt-resched"));
+    if (mg) return apptMessage(mg.getAttribute("data-appt-msg"));
     if (v) return apptModal(v.getAttribute("data-appt-view"));
     if (s) return apptModal(s.getAttribute("data-appt-status"));
     if (d) {
