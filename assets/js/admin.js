@@ -1,4 +1,4 @@
-/* ==========================================================================
+﻿/* ==========================================================================
    matildefacetdds.com — Admin panel
    Hidden, authenticated back-office: site content, images, appointments,
    patients, follow-ups and messages.
@@ -63,6 +63,14 @@
     if (!d) return "—";
     return d.toLocaleString("es", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
   }
+  /* Short, fixed-width date: 00/00/00 (day/month/year) — no long month names. */
+  function fmtShort(v) {
+    var d = ts(v);
+    if (!d) return "—";
+    var p = function (n) { return (n < 10 ? "0" : "") + n; };
+    return p(d.getDate()) + "/" + p(d.getMonth() + 1) + "/" + p(d.getFullYear()).slice(2);
+  }
+
   function fmtDay(v) {
     if (!v) return "—";
     var d = new Date(v + "T12:00:00");
@@ -70,6 +78,21 @@
     return d.toLocaleDateString("es", { weekday: "short", day: "2-digit", month: "short", year: "numeric" });
   }
   function initials(s) { return String(s || "?").trim().charAt(0).toUpperCase() || "?"; }
+
+  /* Contact data has to be usable: a typo in an email means the patient never
+     receives the confirmation, and an incomplete phone cannot be called. */
+  function isEmail(v) { return /^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(String(v || "").trim()); }
+  function phoneDigits(v) { return String(v || "").replace(/\D/g, ""); }
+  function isPhone(v) {
+    var n = phoneDigits(v);
+    return n.length === 10 || (n.length === 11 && n.charAt(0) === "1");
+  }
+  function formatPhone(v) {
+    var n = phoneDigits(v);
+    if (n.length === 11 && n.charAt(0) === "1") n = n.slice(1);
+    if (n.length !== 10) return String(v || "").trim();
+    return "(" + n.slice(0, 3) + ") " + n.slice(3, 6) + "-" + n.slice(6);
+  }
 
   /* ============================================================ data layer */
   function demoKey(col) { return "fd_demo_" + col; }
@@ -188,7 +211,7 @@
         } catch (err) {
           console.error(err);
           alertBox.className = "form-alert show err";
-          alertBox.textContent = "No se pudo iniciar sesión. Revisa el correo y la contraseña, o crea el usuario en Firebase Authentication.";
+          alertBox.textContent = "No se pudo iniciar sesión. Revisa el correo y la contraseña.";
         } finally {
           btn.disabled = false;
           btn.textContent = "Entrar";
@@ -229,6 +252,7 @@
   async function showApp() {
     $("#loginView").style.display = "none";
     $("#admApp").classList.add("show");
+    bindActHover();
     var email = (A.user && A.user.email) || "demo@local";
     $("#admUserEmail").textContent = email;
     $("#admAvatar").textContent = initials(email);
@@ -324,7 +348,6 @@
       dlRow("Citas nuevas", String(A.appointments.filter(function (a) { return (a.status || "new") === "new"; }).length)) +
       dlRow("Seguimientos pendientes", String(pend.length)) +
       dlRow("Mensajes sin leer", String(A.messages.filter(function (m) { return (m.status || "new") === "new"; }).length)) +
-      dlRow("Estado de la base de datos", A.demo ? "Modo demostración" : "Conectada a Firebase") +
       "</div>";
   }
 
@@ -334,6 +357,33 @@
   }
   function tableWrap(inner) { return '<div class="table-wrap">' + inner + "</div>"; }
   function icon(n) { return (window.ICONS && window.ICONS[n]) || ""; }
+
+  /* The label opens on hover and also on keyboard focus; the class makes that
+     behaviour explicit instead of relying only on :hover. */
+  function bindActHover() {
+    if (bindActHover.done) return;
+    bindActHover.done = true;
+    var open = function (ev) {
+      var b = ev.target.closest && ev.target.closest(".act-l");
+      if (b) b.classList.add("open");
+    };
+    var close = function (ev) {
+      var b = ev.target.closest && ev.target.closest(".act-l");
+      if (b && !(ev.relatedTarget && b.contains(ev.relatedTarget))) b.classList.remove("open");
+    };
+    document.addEventListener("pointerover", open);
+    document.addEventListener("pointerout", close);
+    document.addEventListener("focusin", open);
+    document.addEventListener("focusout", close);
+  }
+
+  /* Compact action: its first letter is always visible and the full label
+     opens when the pointer is over it, so nothing looks empty or unnamed. */
+  function actBtn(attr, id, letter, label, tone) {
+    return '<button type="button" class="act-l' + (tone ? " " + tone : "") + '" data-' + attr + '="' + esc(id) + '"' +
+      ' aria-label="' + esc(label) + '" title="' + esc(label) + '">' +
+      '<span class="k">' + esc(letter) + '</span><span class="t">' + esc(label) + "</span></button>";
+  }
   function statusPill(s) {
     var map = { new: "Nueva", confirmed: "Confirmada", done: "Atendida", cancelled: "Cancelada", read: "Leído", replied: "Respondido", pending: "Pendiente" };
     var key = s || "new";
@@ -505,14 +555,14 @@
         "<td><strong>" + esc(apptName(a)) + "</strong><br>" +
         '<span style="color:var(--muted);font-size:.82rem">' + esc(a.email || "") + "<br>" + esc(a.phone || "") + "</span></td>" +
         "<td>" + esc(a.reasonLabel || a.reason || "—") + "</td>" +
-        (compact ? "" : '<td><span style="color:var(--muted);font-size:.82rem">' + esc(fmt(a.createdAt)) + "</span></td>") +
+        (compact ? "" : '<td class="appt-asked">' + esc(fmtShort(a.createdAt)) + "</td>") +
         "<td>" + statusPill(a.status) + "</td>" +
         '<td><div class="actions">' +
-        (pending ? '<button type="button" class="act approve" data-appt-approve="' + esc(a.id) + '" title="Aprobar esta cita tal como la pidió el paciente">' + icon("checkCircle") + "<span>Aprobar</span></button>" : "") +
-        '<button type="button" class="act" data-appt-resched="' + esc(a.id) + '" title="Proponer otra fecha u hora">' + icon("calendar") + "<span>Cambiar fecha</span></button>" +
-        '<button type="button" class="act" data-appt-msg="' + esc(a.id) + '" title="Enviar un mensaje al paciente con la fecha de la cita">' + icon("mail") + "<span>Mensaje</span></button>" +
-        '<button type="button" data-appt-view="' + esc(a.id) + '" title="Ver el detalle completo">' + icon("search") + "</button>" +
-        '<button type="button" class="danger" data-appt-del="' + esc(a.id) + '" title="Eliminar la solicitud">' + icon("trash") + "</button>" +
+        (pending ? actBtn("appt-approve", a.id, "A", "Aprobar", "ok") : "") +
+        actBtn("appt-resched", a.id, "C", "Cambiar fecha") +
+        actBtn("appt-msg", a.id, "M", "Enviar mensaje") +
+        actBtn("appt-view", a.id, "V", "Ver detalle") +
+        actBtn("appt-del", a.id, "×", "Eliminar", "danger") +
         "</div></td></tr>";
     }).join("");
     return '<table class="adm-table">' + head + "<tbody>" + (body || "") + "</tbody></table>";
@@ -978,9 +1028,9 @@
         "<td>" + esc(p.insurance || "—") + "</td>" +
         "<td>" + (fups.length ? fups.length + " (" + pend + " pend.)" : "—") + "</td>" +
         '<td><div class="actions">' +
-        '<button type="button" data-pat-follow="' + esc(p.id) + '" title="Añadir seguimiento">' + icon("plus") + "</button>" +
-        '<button type="button" data-pat-edit="' + esc(p.id) + '" title="Editar">' + icon("edit") + "</button>" +
-        '<button type="button" class="danger" data-pat-del="' + esc(p.id) + '" title="Eliminar">' + icon("trash") + "</button>" +
+        actBtn("pat-follow", p.id, "S", "Añadir seguimiento") +
+        actBtn("pat-edit", p.id, "E", "Editar paciente") +
+        actBtn("pat-del", p.id, "×", "Eliminar paciente", "danger") +
         "</div></td></tr>";
     }).join("");
     $("#patWrap").innerHTML = tableWrap("<table class=\"adm-table\"><thead><tr><th>Paciente</th><th>Nacimiento</th><th>Seguro</th><th>Seguimientos</th><th>Acciones</th></tr></thead><tbody>" + body + "</tbody></table>");
@@ -999,21 +1049,59 @@
       fld("pInsurance", "Seguro dental", p.insurance) +
       "</div>" +
       '<div class="ed-field"><label>Notas clínicas / administrativas</label><textarea id="pNotes">' + esc(p.notes || "") + "</textarea></div>" +
+      '<div class="ed-error" id="pErr" role="alert"></div>' +
       '<div class="adm-foot"><button class="btn btn-primary btn-sm" id="pSave">Guardar paciente</button>' +
       '<button class="btn btn-outline btn-sm" data-close>Cancelar</button></div>'
     );
     bindCloseButtons();
     $("#pSave").addEventListener("click", async function () {
+      var errBox = $("#pErr");
+      /* Errors stay on screen inside the form, next to the field that needs it. */
+      function fail(msg, sel) {
+        if (errBox) { errBox.textContent = msg; errBox.classList.add("show"); }
+        notify(msg, "err");
+        if (sel && $(sel)) $(sel).focus();
+      }
+      function clearErr() {
+        if (errBox) { errBox.textContent = ""; errBox.classList.remove("show"); }
+      }
       var data = {
         name: $("#pName").value.trim(), phone: $("#pPhone").value.trim(), email: $("#pEmail").value.trim(),
         dob: $("#pDob").value, address: $("#pAddress").value.trim(), insurance: $("#pInsurance").value.trim(),
         notes: $("#pNotes").value.trim()
       };
-      if (!data.name) { notify("El nombre es obligatorio.", "warn"); return; }
+      data.email = String(data.email || "").toLowerCase();
+
+      if (!data.name) { fail("El nombre es obligatorio.", "#pName"); return; }
+      if (data.email && !isEmail(data.email)) {
+        fail("El correo no es válido. Debe tener la forma nombre@dominio.com.", "#pEmail");
+        return;
+      }
+      if (data.phone && !isPhone(data.phone)) {
+        fail("El teléfono debe tener 10 dígitos, por ejemplo (301) 555-0199.", "#pPhone");
+        return;
+      }
+      if (data.phone) data.phone = formatPhone(data.phone);
+      clearErr();
+
+      /* Una ficha por persona: el mismo correo o teléfono en dos pacientes
+         rompe el historial y permite citas duplicadas. */
+      var dup = A.patients.filter(function (x) { return x.id !== id; }).filter(function (x) {
+        var sameEmail = data.email && String(x.email || "").toLowerCase() === data.email;
+        var samePhone = data.phone && phoneDigits(x.phone) === phoneDigits(data.phone) && phoneDigits(data.phone).length >= 10;
+        return sameEmail || samePhone;
+      })[0];
+      if (dup) {
+        fail("Ya existe un paciente con ese " + (dup.email && String(dup.email).toLowerCase() === data.email ? "correo" : "teléfono") +
+          ": " + (dup.name || dup.email || dup.phone) + ". Abre su ficha para editarla.", "#pEmail");
+        return;
+      }
+
       if (id) await store.update("patients", id, data);
       else await store.add("patients", data);
       closeModal();
       await refreshAll();
+      notify(id ? "Paciente actualizado." : "Paciente creado.", "ok");
     });
   }
 
@@ -1041,9 +1129,9 @@
         "<td>" + esc(x.dueDate ? fmtDay(x.dueDate) : "—") + "</td>" +
         "<td>" + statusPill(x.status) + "</td>" +
         '<td><div class="actions">' +
-        '<button type="button" data-fol-toggle="' + esc(x.id) + '" title="Marcar">' + icon("check") + "</button>" +
-        '<button type="button" data-fol-edit="' + esc(x.id) + '" title="Editar">' + icon("edit") + "</button>" +
-        '<button type="button" class="danger" data-fol-del="' + esc(x.id) + '" title="Eliminar">' + icon("trash") + "</button>" +
+        actBtn("fol-toggle", x.id, "M", "Marcar como hecho") +
+        actBtn("fol-edit", x.id, "E", "Editar seguimiento") +
+        actBtn("fol-del", x.id, "×", "Eliminar seguimiento", "danger") +
         "</div></td></tr>";
     }).join("");
     $("#folWrap").innerHTML = tableWrap("<table class=\"adm-table\"><thead><tr><th>Paciente</th><th>Canal</th><th>Nota</th><th>Para</th><th>Estado</th><th>Acciones</th></tr></thead><tbody>" + body + "</tbody></table>");
@@ -1111,9 +1199,9 @@
         "<td>" + esc(m.subject || m.direction || "—") + "</td>" +
         "<td>" + statusPill((m.type === "records" ? "new" : m.status)) + "</td>" +
         '<td><div class="actions">' +
-        '<button type="button" data-msg-view="' + esc(m.id) + '" title="Ver">' + icon("search") + "</button>" +
-        '<button type="button" data-msg-read="' + esc(m.id) + '" title="Marcar como leído">' + icon("check") + "</button>" +
-        '<button type="button" class="danger" data-msg-del="' + esc(m.id) + '" title="Eliminar">' + icon("trash") + "</button>" +
+        actBtn("msg-view", m.id, "V", "Ver mensaje") +
+        actBtn("msg-read", m.id, "L", "Marcar como leído") +
+        actBtn("msg-del", m.id, "×", "Eliminar mensaje", "danger") +
         "</div></td></tr>";
     }).join("");
     $("#msgWrap").innerHTML = tableWrap("<table class=\"adm-table\"><thead><tr><th>Recibido</th><th>Remitente</th><th>Tipo</th><th>Asunto</th><th>Estado</th><th>Acciones</th></tr></thead><tbody>" + body + "</tbody></table>");
@@ -1186,7 +1274,7 @@
       if (ev.target === el || ev.target === text) dismiss();
     });
     host.appendChild(el);
-    setTimeout(dismiss, actionLabel ? 10000 : 4500);
+    setTimeout(dismiss, actionLabel ? 10000 : (type === "err" ? 9000 : 4500));
     return el;
   }
 
@@ -1596,7 +1684,7 @@
         var f = inp.files && inp.files[0];
         if (!f) return;
         if (f.size > 400 * 1024) {
-          notify("En modo demostración la imagen debe pesar menos de 400 KB. Con Firebase conectado no hay ese límite.", "warn");
+          notify("La imagen es demasiado pesada. Usa una foto de menos de 400 KB.", "warn");
           return;
         }
         var fr = new FileReader();
@@ -1726,3 +1814,6 @@
   /* ==================================================================== go */
   boot();
 })();
+
+
+
